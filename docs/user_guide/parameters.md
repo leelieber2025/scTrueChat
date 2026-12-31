@@ -8,6 +8,7 @@
 - `min_cells`: minimum cells per cell type (default `5`).
 - `complex_policy`: multi-subunit aggregation: `"min"` (default), `"gmean"`, or `"mean"`.
 - `use_cofactors`: whether to apply CellChatDB v2 agonist/antagonist/co-receptor modulation (default `True`).
+- `use_protein`: whether to automatically modulate covered ligand/receptor subunits with whole-transcriptome predicted protein abundance when a bundled species model is available and `>= 50%` of its transcriptome genes are measured (default `True`; uncovered genes, targeted panels, and species without a model fall back to exact mRNA scoring).
 - `bg_mode`: column background estimator: `"auto"` (default: full-transcriptome SD-scaled CDF when `n_vars >= 500`, else Pearson standardized residuals), `"full"`, or `"pearson"`.
 - `rank_scope`: scope for `ortho_score` percentile ranks: `"interaction"` (default) or `"global"`.
 - `spatial_key`: optional key in `adata.obsm` (e.g. `"spatial"`) to enable spatial proximity weighting.

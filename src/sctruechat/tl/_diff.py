@@ -19,6 +19,7 @@ from ._expression import (
     v3b_side_score,
 )
 from ._pathway import aggregate_pathways
+from ._protein import predict_protein_zscores, protein_factor
 from ._score import _compute_group_stats
 
 
@@ -110,6 +111,7 @@ def compare_conditions(
     min_cells: int = 5,
     complex_policy: str = "min",
     use_cofactors: bool = True,
+    use_protein: bool = True,
     pathway_method: str | None = "noisy_or",
     downstream: str | pd.DataFrame | None = None,
     downstream_tmin: int = 5,
@@ -226,6 +228,24 @@ def compare_conditions(
     _, _, bg_mean, bg_std, _ = _compute_group_stats(X[used], labels[used], cell_types)
     floor = norm.cdf(0.0, bg_mean, bg_std)
 
+    # Optional whole-transcriptome predicted protein modulation (pooled reference scale)
+    prot_z_pool: dict[str, np.ndarray] = {}
+    prot_z_cond: list[dict[str, np.ndarray]] = [{}, {}]
+    if use_protein and species is not None:
+        full_means = np.zeros((2, n_ct, X.shape[1]), dtype=np.float64)
+        for k in range(2):
+            for c, idx in enumerate(cells[k]):
+                if len(idx):
+                    full_means[k, c] = np.asarray(X[idx].mean(axis=0)).ravel()
+        prot_z_pool, prot_ref = predict_protein_zscores(
+            full_means.mean(axis=0), var_names, species
+        )
+        if prot_z_pool and prot_ref is not None:
+            for k in range(2):
+                prot_z_cond[k], _ = predict_protein_zscores(
+                    full_means[k], var_names, species, ref_stats=prot_ref
+                )
+
     # Means of L-R genes: index 0 uses all cells, 1..n_draws the equal-size subsets
     genes = {g for r in rows for g in (*r.ligand_subunits, *r.receptor_subunits)}
     genes |= {g for group in cofactors.values() for g in group if g in known}
@@ -275,6 +295,26 @@ def compare_conditions(
             ).reshape(means.shape[:-1])
         else:
             cf_l_pool = cf_r_pool = cf_l = cf_r = 1.0
+
+        if prot_z_pool:
+            pf_l_pool = protein_factor(row.ligand_subunits, prot_z_pool)
+            pf_r_pool = protein_factor(row.receptor_subunits, prot_z_pool)
+            pf_l_ab = np.stack(
+                [
+                    np.broadcast_to(protein_factor(row.ligand_subunits, prot_z_cond[k]), (n_ct,))
+                    for k in range(2)
+                ]
+            )[:, None, :]
+            pf_r_ab = np.stack(
+                [
+                    np.broadcast_to(protein_factor(row.receptor_subunits, prot_z_cond[k]), (n_ct,))
+                    for k in range(2)
+                ]
+            )[:, None, :]
+            cf_l_pool = cf_l_pool * pf_l_pool
+            cf_r_pool = cf_r_pool * pf_r_pool
+            cf_l = cf_l * pf_l_ab
+            cf_r = cf_r * pf_r_ab
 
         l_col, l_row, l_ref = v3b_side_ref(means_pool, l_ids, cf_l_pool)
         r_col, r_row, r_ref = v3b_side_ref(means_pool, r_ids, cf_r_pool)

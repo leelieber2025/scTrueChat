@@ -2,6 +2,17 @@
 
 All notable changes to **scTrueChat** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Built-in whole-transcriptome protein-abundance modulation (`use_protein=True` default)**
+  across `communicate`, `compare_conditions`, and `compare_multi_conditions`. Bundles a compact
+  (649 KB) CPTAC-trained human model covering 303 ligand, receptor, and cofactor genes in
+  `sctruechat_human` / `cellchat_human`. Automatically activates on whole-transcriptome human
+  data (`>= 50%` gene overlap) via multiplicative modulation `exp(0.5 * clip(z_prot, -3, 3))`
+  while leaving uncovered genes, targeted panels, and species without a bundled model untouched.
+  Drop a `protein_mouse.npz` file into `src/sctruechat/db/data/` to enable mouse automatically.
+
 ## [0.1.3] - 2026-12-31
 
 ### Changed

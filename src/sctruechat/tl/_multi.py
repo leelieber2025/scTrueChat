@@ -11,6 +11,7 @@ from ._expression import aggregate_complex as _aggregate_complex
 from ._expression import cofactor_factor as _cofactor_factor
 from ._expression import rank_pct, round_significant, v3b_side_ref, v3b_side_score
 from ._pathway import aggregate_pathways
+from ._protein import predict_protein_zscores, protein_factor
 from ._score import _compute_group_stats
 
 
@@ -28,6 +29,7 @@ def compare_multi_conditions(
     min_cells: int = 5,
     complex_policy: str = "min",
     use_cofactors: bool = True,
+    use_protein: bool = True,
     pathway_method: str = "noisy_or",
 ) -> dict[str, pd.DataFrame]:
     """Compare cell-cell communication across >= 2 conditions (e.g. Healthy / Mild / Severe).
@@ -139,6 +141,17 @@ def compare_multi_conditions(
 
     # Pooled gene means across conditions for shared V3b reference
     gm_pool = np.mean([stats[c][0] for c in cond_list], axis=0)
+    prot_z_pool, prot_ref = (
+        predict_protein_zscores(gm_pool, var_names, species)
+        if use_protein
+        else ({}, None)
+    )
+    prot_z_cond = {}
+    if prot_z_pool and prot_ref is not None:
+        for c in cond_list:
+            prot_z_cond[c], _ = predict_protein_zscores(
+                stats[c][0], var_names, species, ref_stats=prot_ref
+            )
 
     # Precompute per-condition complex means & pooled V3b specificity
     per_cond_records: dict[str, list[pd.DataFrame]] = {c: [] for c in cond_list}
@@ -155,6 +168,9 @@ def compare_multi_conditions(
             )
         else:
             l_cf_pool = r_cf_pool = 1.0
+        if prot_z_pool:
+            l_cf_pool = l_cf_pool * protein_factor(row.ligand_subunits, prot_z_pool)
+            r_cf_pool = r_cf_pool * protein_factor(row.receptor_subunits, prot_z_pool)
         l_col, l_row, _ = v3b_side_ref(gm_pool, l_ids, l_cf_pool)
         r_col, r_row, _ = v3b_side_ref(gm_pool, r_ids, r_cf_pool)
 
@@ -173,6 +189,9 @@ def compare_multi_conditions(
                 rm = rm * r_cf
             else:
                 l_cf = r_cf = 1.0
+            if prot_z_pool:
+                l_cf = l_cf * protein_factor(row.ligand_subunits, prot_z_cond[c])
+                r_cf = r_cf * protein_factor(row.receptor_subunits, prot_z_cond[c])
             lm = round_significant(lm)
             rm = round_significant(rm)
             lp = gp[:, l_ids].min(axis=1)

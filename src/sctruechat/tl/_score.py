@@ -18,6 +18,7 @@ from ._expression import (
     v3b_side_score,
 )
 from ._pathway import aggregate_pathways, signaling_roles
+from ._protein import predict_protein_zscores, protein_factor
 from ._spatial import auto_spatial_ranges, sample_labels, spatial_proximity_matrix
 
 logger = logging.getLogger(__name__)
@@ -141,6 +142,7 @@ def communicate(
     min_cells: int = 5,
     complex_policy: str = "min",
     use_cofactors: bool = True,
+    use_protein: bool = True,
     bg_mode: str = "auto",
     rank_scope: str = "interaction",
     spatial_key: str | None = None,
@@ -203,6 +205,11 @@ def communicate(
     use_cofactors
         If ``True`` (default), modulates ligand/receptor means with CellChatDB v2
         agonist/antagonist/co-receptor factors when available.
+    use_protein
+        If ``True`` (default), automatically modulates covered ligand/receptor
+        subunits with whole-transcriptome predicted protein abundance when a
+        species model is bundled and ``>= 50%`` of its transcriptome genes are
+        measured; uncovered genes and targeted panels fall back to mRNA.
     bg_mode
         Column background estimator: ``"auto"`` (uses ``"full"`` when
         ``n_vars >= 500`` else ``"pearson"``), ``"full"``, or ``"pearson"``.
@@ -312,6 +319,11 @@ def communicate(
     gene_means, gene_props, ct_bg_mean, ct_bg_std, _ = _compute_group_stats(
         X, labels, cell_types
     )
+    prot_z, _ = (
+        predict_protein_zscores(gene_means, var_names, species)
+        if use_protein
+        else ({}, None)
+    )
     pearson_mat = _pearson_residuals_matrix(gene_means) if effective_bg == "pearson" else None
 
     valid_rows = [
@@ -367,9 +379,13 @@ def communicate(
         l_prop = gene_props[:, l_ids].min(axis=1)
         r_prop = gene_props[:, r_ids].min(axis=1)
 
-        # V3b row specificity: per-subunit sqrt-NATMI -> soft gmean -> cofactor -> row-norm
-        l_spec = v3b_side_score(gene_means, l_ids, l_cf)
-        r_spec = v3b_side_score(gene_means, r_ids, r_cf)
+        # V3b row specificity: per-subunit sqrt-NATMI -> soft gmean -> cofactor & protein -> row-norm
+        l_spec = v3b_side_score(
+            gene_means, l_ids, l_cf * protein_factor(row.ligand_subunits, prot_z)
+        )
+        r_spec = v3b_side_score(
+            gene_means, r_ids, r_cf * protein_factor(row.receptor_subunits, prot_z)
+        )
 
         # Column transcriptome-wide normal CDF scaled by SD (cell-count invariant)
         l_cdf = np.where(l_mean > 0, norm.cdf(l_mean, loc=ct_bg_mean, scale=ct_bg_std), 0.0)
@@ -497,6 +513,7 @@ def communicate(
                 "expr_prop": expr_prop,
                 "complex_policy": complex_policy,
                 "use_cofactors": use_cofactors,
+                "use_protein": bool(prot_z),
                 "bg_mode": effective_bg,
                 "rank_scope": rank_scope,
                 "spatial_key": spatial_key,
