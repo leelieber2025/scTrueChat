@@ -126,10 +126,10 @@ def infer_cascades(
     else:
         eff_min_hop = float(min_hop_score)
     active = hop_df[hop_df["score"] >= eff_min_hop].copy()
-    if active.empty:
-        return {"paths": empty_paths, "summary": empty_summary}
 
-    if diff_lr is not None:
+    if active.empty:
+        paths = empty_paths
+    elif diff_lr is not None:
         # Mode A: ligand change only for L2, excluding condition-specific composition artifacts by default
         diff_use = diff_lr
         if not include_condition_specific and "composition" in diff_lr.columns:

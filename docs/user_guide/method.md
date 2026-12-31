@@ -18,6 +18,15 @@ normalization removes one:
    Values are rounded to 10 significant digits first, so that cell types with equal
    expression get equal ranks.
 
+## Decoy receptors
+
+Some receptors bind their ligand without passing a signal on: `IL1R2`, `IL13RA2`, the four
+`ACKR` chemokine scavengers and `TNFRSF11B` (osteoprotegerin). Resources list them as receptors,
+which scores a cell as *receiving* a ligand precisely because it carries what blocks that ligand.
+In the bundled resources they are not receptors; they divide the productive interaction's receptor
+expression through `co_I_receptor`, together with `IL18BP`, `IL22RA2` and the TRAIL decoys.
+`use_cofactors=False` turns this off.
+
 ## Benchmark
 
 Predicting which of 22 PBMC cell types respond to a cytokine (≥ 20 differentially
@@ -46,8 +55,10 @@ from GSE202186, 11 cell types annotated here from markers:
   scSeqComm score, which uses the standard error and therefore favors abundant cell types.
   Abundant cell types also have more detectable differentially expressed genes: the number
   of cells alone, without any expression, reaches 0.711, and NATMI × number of cells 0.786.
-- Pathway level (75 cytokines): `noisy_or` 0.680 and `cellchat_sum` 0.687, compared with
-  0.611 for CellChat v2 with `triMean` and 0.624 with `trim = 0.1`.
+- Pathway level (75 cytokines): `noisy_or` 0.709 and `cellchat_sum` 0.709, compared with 0.611
+  for CellChat v2 with `triMean` and 0.624 with `trim = 0.1`: +0.098 AUROC (paired Wilcoxon
+  p = 2.8e-5, 48 of 70 cytokines) and +0.085 against `trim = 0.1` (p = 3.5e-4). Aggregating a
+  pathway's pairs is also what lifts the LR level: the same scores read pair by pair give 0.694.
 
 ## Why not `triMean`, `truncatedMean`, or `expr_prop = 0.1`?
 

@@ -223,3 +223,60 @@ def test_compare_multi_conditions_total_strength_tracks_natmi_spec(synthetic_ada
     )
     s = res["summary"].set_index("condition")["total_strength"]
     assert s["stim"] > s["ctrl"]
+
+
+def test_rerun_communicate_invalidates_stale_derived_results(synthetic_adata):
+    """Re-running communicate() must replace stale pathway_res, signaling_roles, and cascades."""
+    ctrl = synthetic_adata[synthetic_adata.obs["condition"] == "ctrl"].copy()
+    stc.tl.communicate(ctrl, groupby="cell_type", resource="sctruechat_human")
+    assert "pathway_res" in ctrl.uns["sctruechat"]
+    assert "signaling_roles" in ctrl.uns["sctruechat"]
+
+    # Zero out expression and re-run with pathway_method=None
+    ctrl.X = sp.csr_matrix(ctrl.shape, dtype=np.float32)
+    lr2 = stc.tl.communicate(
+        ctrl, groupby="cell_type", resource="sctruechat_human", pathway_method=None
+    )
+    assert lr2.empty
+    assert "pathway_res" not in ctrl.uns["sctruechat"]
+    assert "signaling_roles" not in ctrl.uns["sctruechat"]
+
+
+def test_compare_multi_conditions_pooled_ortho_score_reflects_global_upregulation():
+    """A 4x global upregulation in condition B must increase ortho_score in B vs A."""
+    genes = ["L1", "R1"] + [f"BG_{i}" for i in range(10)]
+    X_a = np.full((10, len(genes)), 0.5, dtype=np.float32)
+    X_a[:5, 0], X_a[:5, 1] = 2.0, 1.0
+    X_a[5:, 0], X_a[5:, 1] = 1.0, 2.0
+    X_b = X_a.copy()
+    X_b[:, 0] *= 4.0
+    X_b[:, 1] *= 4.0
+
+    X = sp.csr_matrix(np.vstack([X_a, X_b]))
+    obs = pd.DataFrame(
+        {
+            "ct": ["S"] * 5 + ["T"] * 5 + ["S"] * 5 + ["T"] * 5,
+            "cond": ["A"] * 10 + ["B"] * 10,
+        }
+    )
+    adata = ad.AnnData(X=X, obs=obs, var=pd.DataFrame(index=genes))
+    res_df = pd.DataFrame({"ligand": ["L1"], "receptor": ["R1"], "pathway_name": ["P1"]})
+    out = stc.tl.compare_multi_conditions(
+        adata, groupby="ct", condition_key="cond", conditions=["A", "B"], resource=res_df
+    )
+    lr = out["lr"]
+    a_st = lr[(lr["condition"] == "A") & (lr["source"] == "S") & (lr["target"] == "T")].iloc[0]
+    b_st = lr[(lr["condition"] == "B") & (lr["source"] == "S") & (lr["target"] == "T")].iloc[0]
+    assert b_st["ortho_score"] > a_st["ortho_score"]
+
+
+def test_infer_cascades_preserves_direct_signal_when_no_active_2hop(synthetic_adata):
+    """High min_hop_score leaving no 2-hop edges must still retain direct_score and update uns."""
+    ctrl = synthetic_adata[synthetic_adata.obs["condition"] == "ctrl"].copy()
+    stc.tl.communicate(ctrl, groupby="cell_type", resource="sctruechat_human")
+    res = stc.tl.infer_cascades(ctrl, relay_prior="human", min_hop_score=10.0)
+    assert res["paths"].empty
+    assert not res["summary"].empty
+    assert (res["summary"]["direct_score"] > 0).any()
+    assert (res["summary"]["indirect_score"] == 0).all()
+    assert "cascades" in ctrl.uns["sctruechat"]

@@ -479,23 +479,26 @@ def communicate(
         out = out.sort_values(sort_col, ascending=False).reset_index(drop=True)
 
     if key_added is not None:
-        adata.uns.setdefault(key_added, {})
-        adata.uns[key_added]["lr_res"] = out
-        adata.uns[key_added]["params"] = {
-            "groupby": groupby,
-            "expr_prop": expr_prop,
-            "complex_policy": complex_policy,
-            "use_cofactors": use_cofactors,
-            "bg_mode": effective_bg,
-            "rank_scope": rank_scope,
-            "spatial_key": spatial_key,
-            "sample_key": sample_key,
-            "n_perms": n_perms,
-            "pathway_method": pathway_method,
+        store: dict = {
+            "lr_res": out,
+            "params": {
+                "groupby": groupby,
+                "expr_prop": expr_prop,
+                "complex_policy": complex_policy,
+                "use_cofactors": use_cofactors,
+                "bg_mode": effective_bg,
+                "rank_scope": rank_scope,
+                "spatial_key": spatial_key,
+                "sample_key": sample_key,
+                "n_perms": n_perms,
+                "pathway_method": pathway_method,
+            },
         }
         if pathway_method is not None:
             pw_res = aggregate_pathways(out, method=pathway_method)
-            adata.uns[key_added]["pathway_res"] = pw_res
-            adata.uns[key_added]["signaling_roles"] = signaling_roles(pw_res)
+            store["pathway_res"] = pw_res
+            store["signaling_roles"] = signaling_roles(pw_res)
+        # Replace atomically after all computations succeed, invalidating stale derived results
+        adata.uns[key_added] = store
 
     return out

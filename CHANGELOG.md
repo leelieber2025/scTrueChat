@@ -2,6 +2,22 @@
 
 All notable changes to **scTrueChat** are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- **Decoy receptors are no longer scored as productive receptors.** CellChatDB lists `IL1R2`,
+  `IL13RA2`, `ACKR1`/`ACKR2`/`ACKR3`/`ACKR4` and `TNFRSF11B` as receptors of their ligands, so a
+  cell was reported as receiving IL1 because it carried the decoy that blocks IL1. Those 50 human
+  and 41 mouse interactions are removed, and the decoys now act through the existing
+  `co_I_receptor` machinery on the productive interaction instead (plus `IL18BP`, `IL22RA2`,
+  `TNFRSF10C`/`TNFRSF10D`, which CellChatDB does not list at all). Affects 55 human and 54 mouse
+  interactions, mostly chemokines. Effect on the benchmark is small (pathway AUROC 0.7076 to 0.7090): the reason is correctness, not score.
+
+### Added
+- `benchmark/compare_methods.py` (scTrueChat against the 9 established methods on the stored
+  predictions), `benchmark/spatial_validation.py` (ligand proximity x receptor interaction test
+  on Visium, no treated-versus-control contrast) and `benchmark/eval_sctruechat_mouse.py`.
+
 ## [0.1.2] - 2026-12-31
 
 ### Changed

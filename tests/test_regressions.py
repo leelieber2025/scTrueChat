@@ -232,3 +232,32 @@ def test_permutation_pvalues_match_a_direct_computation():
     expected = (count + 1) / 71
     rows = lr["source"].map("ABC".index), lr["target"].map("ABC".index)
     np.testing.assert_allclose(lr["pvalue"], expected[rows])
+
+def test_decoy_receptors_are_not_productive_receptors():
+    """IL1R2, IL13RA2, the ACKRs and TNFRSF11B scavenge their ligand instead of signaling."""
+    decoys = {"IL1R2", "IL13RA2", "ACKR1", "ACKR2", "ACKR3", "ACKR4", "TNFRSF11B"}
+    resource = stc.db.load_resource("sctruechat_human")
+    receptors = {s for r in resource["receptor"].astype(str) for s in r.split("_")}
+    assert not (receptors & decoys)
+
+    cofactors = stc.db.load_cofactors("human")
+    groups = set(resource["co_I_receptor"].dropna().astype(str)) - {""}
+    assert groups <= set(cofactors)
+    assert "IL1R2" in cofactors["IL1 decoy receptor"]
+    il1 = resource[resource["ligand"] == "IL1B"]
+    assert (il1["co_I_receptor"] == "IL1 decoy receptor").all()
+
+
+def test_decoy_receptor_lowers_the_score():
+    """A cell type that carries the decoy is scored as receiving less of the ligand."""
+    genes = ["IL1B", "IL1R1", "IL1RAP", "IL1R2"]
+    counts = np.zeros((60, len(genes)), dtype=np.float32)
+    counts[:, 0] = 3.0          # every cell makes the ligand
+    counts[:, 1:3] = 3.0        # and carries the receptor
+    counts[40:, 3] = 5.0        # one cell type also carries the decoy
+    obs = pd.DataFrame({"ct": ["sender"] * 20 + ["plain"] * 20 + ["decoy"] * 20})
+    adata = ad.AnnData(counts, obs, pd.DataFrame(index=genes))
+    lr = stc.tl.communicate(adata, "ct", "sctruechat_human", key_added=None, pathway_method=None)
+    il1 = lr[(lr["ligand"] == "IL1B") & (lr["source"] == "sender")].set_index("target")
+    assert il1.loc["decoy", "natmi_spec"] < il1.loc["plain", "natmi_spec"]
+

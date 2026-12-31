@@ -9,7 +9,7 @@ from ..db import load_cofactors, load_resource
 from ..db._resource import _infer_species
 from ._expression import aggregate_complex as _aggregate_complex
 from ._expression import cofactor_factor as _cofactor_factor
-from ._expression import round_significant
+from ._expression import rank_pct, round_significant
 from ._pathway import aggregate_pathways
 from ._score import _compute_group_stats
 
@@ -151,6 +151,8 @@ def compare_multi_conditions(
         l_pool_sum = float(np.mean([l_means_c[c].sum() for c in cond_list]))
         r_pool_sum = float(np.mean([r_means_c[c].sum() for c in cond_list]))
 
+        # Collect per-condition slices first so ortho_score ranks against the pooled reference
+        row_slices = []
         for c in cond_list:
             _, gp, _, _, n_c = stats[c]
             lm, rm = l_means_c[c], r_means_c[c]
@@ -175,13 +177,21 @@ def compare_multi_conditions(
 
             s_i = src_idx[mask]
             t_i = tgt_idx[mask]
-            natmi_spec = ls[s_i] * rs[t_i]
-            scseq_cdf = np.minimum(lc[s_i], rc[t_i])
-            lr_means = 0.5 * (lm[s_i] + rm[t_i])
-            ortho = (
-                pd.Series(natmi_spec).rank(pct=True).to_numpy()
-                * pd.Series(scseq_cdf).rank(pct=True).to_numpy()
-            )
+            row_slices.append((c, s_i, t_i, lm[s_i], rm[t_i], ls[s_i] * rs[t_i], np.minimum(lc[s_i], rc[t_i])))
+
+        if not row_slices:
+            continue
+
+        pooled_spec = np.concatenate([sl[5] for sl in row_slices])
+        pooled_cdf = np.concatenate([sl[6] for sl in row_slices])
+        pooled_ortho = rank_pct(pooled_spec) * rank_pct(pooled_cdf)
+
+        offset = 0
+        for c, s_i, t_i, lm_s, rm_t, natmi_spec, scseq_cdf in row_slices:
+            k_len = len(s_i)
+            ortho = pooled_ortho[offset : offset + k_len]
+            offset += k_len
+            lr_means = 0.5 * (lm_s + rm_t)
             per_cond_records[c].append(
                 pd.DataFrame(
                     {
@@ -192,8 +202,8 @@ def compare_multi_conditions(
                         "pathway_name": row.pathway_name,
                         "ligand": row.ligand,
                         "receptor": row.receptor,
-                        "ligand_mean": lm[s_i],
-                        "receptor_mean": rm[t_i],
+                        "ligand_mean": lm_s,
+                        "receptor_mean": rm_t,
                         "lr_means": lr_means,
                         "natmi_spec": natmi_spec,
                         "scseq_cdf": scseq_cdf,
