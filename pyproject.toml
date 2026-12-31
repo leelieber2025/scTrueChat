@@ -1,0 +1,89 @@
+[build-system]
+requires = ["setuptools>=68.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sctruechat"
+dynamic = ["version"]
+description = "Perturbation-calibrated cell-cell communication via orthogonal row-column normalization, pathway aggregation, and differential signaling comparison"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "Apache-2.0"}
+authors = [
+    {name = "Zhao Li (李钊)", email = "leelieber@gmail.com"},
+]
+keywords = [
+    "single-cell",
+    "RNA-seq",
+    "cell-cell-communication",
+    "ligand-receptor",
+    "cytokine",
+    "bioinformatics",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+
+dependencies = [
+    "anndata>=0.10",
+    "matplotlib>=3.7",
+    "networkx>=3.0",
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "scipy>=1.10",
+]
+
+[project.optional-dependencies]
+plot = [
+    "pycirclize>=1.5",
+]
+dev = [
+    "pytest>=7.0",
+    "pytest-cov>=4.0",
+    "ruff>=0.4.0,<0.17",
+]
+docs = [
+    "sphinx>=7.0",
+    "sphinx-book-theme>=1.1",
+    "myst-nb>=1.0",
+    "sphinx-copybutton>=0.5",
+    "sphinx-design>=0.5",
+]
+
+[project.urls]
+Homepage = "https://github.com/leelieber2025/scTrueChat"
+Documentation = "https://sctruechat.readthedocs.io"
+Changelog = "https://sctruechat.readthedocs.io/en/latest/changelog.html"
+Source = "https://github.com/leelieber2025/scTrueChat"
+Issues = "https://github.com/leelieber2025/scTrueChat/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"sctruechat.db" = ["data/*.csv"]
+
+[tool.setuptools.dynamic]
+version = {attr = "sctruechat._version.__version__"}
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = ["docs", "benchmark", ".venv", "venv", "build", "dist"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["sctruechat"]

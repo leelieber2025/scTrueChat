@@ -1,0 +1,17 @@
+interaction_name,pathway_name,ligand,receptor,ligand.symbol,receptor.symbol,annotation,agonist,antagonist,co_A_receptor,co_I_receptor,evidence,version
+Ifnl2_Ifnlr1_Il10rb,IFN-III,Ifnl2,Ifnlr1_Il10rb,Ifnl2,Ifnlr1_Il10rb,Secreted Signaling,,,,,PMID:12469119;ImmuneDict_2024,scTrueChat_v1
+Ifnl3_Ifnlr1_Il10rb,IFN-III,Ifnl3,Ifnlr1_Il10rb,Ifnl3,Ifnlr1_Il10rb,Secreted Signaling,,,,,PMID:12469119;ImmuneDict_2024,scTrueChat_v1
+Il12a_Ebi3_Il12rb2_Il6st,IL35,Il12a_Ebi3,Il12rb2_Il6st,Il12a_Ebi3,Il12rb2_Il6st,Secreted Signaling,,,,,PMID:22561606;ImmuneDict_2024,scTrueChat_v1
+Il12a_Ebi3_Il27ra_Il12rb2,IL35,Il12a_Ebi3,Il27ra_Il12rb2,Il12a_Ebi3,Il27ra_Il12rb2,Secreted Signaling,,,,,PMID:22561606;ImmuneDict_2024,scTrueChat_v1
+Il17d_Cd93,IL17D,Il17d,Cd93,Il17d,Cd93,Secreted Signaling,,,,,PMID:34097848;ImmuneDict_2024,scTrueChat_v1
+Il1rn_Il1r1,IL1,Il1rn,Il1r1,Il1rn,Il1r1,Secreted Signaling,,,,,PMID:2137882;ImmuneDict_2024,scTrueChat_v1
+Il36rn_Il1rl2,IL36,Il36rn,Il1rl2,Il36rn,Il1rl2,Secreted Signaling,,,,,PMID:21849464;ImmuneDict_2024,scTrueChat_v1
+Fgl1_Lag3,FGL1,Fgl1,Lag3,Fgl1,Lag3,Secreted Signaling,,,,,PMID:30580966,scTrueChat_v1
+Cd24a_Siglecg,CD24,Cd24a,Siglecg,Cd24a,Siglecg,Cell-Cell Contact,,,,,PMID:31367043,scTrueChat_v1
+Vsir_Selplg,VISTA,Vsir,Selplg,Vsir,Selplg,Cell-Cell Contact,,,,,PMID:31645767,scTrueChat_v1
+Gdf15_Gfral_Ret,GDF,Gdf15,Gfral_Ret,Gdf15,Gfral_Ret,Secreted Signaling,,,,,PMID:28846097,scTrueChat_v1
+Dcn_Egfr,DCN,Dcn,Egfr,Dcn,Egfr,ECM-Receptor,,,,,PMID:10497240,scTrueChat_v1
+Dcn_Met,DCN,Dcn,Met,Dcn,Met,ECM-Receptor,,,,,PMID:19451274,scTrueChat_v1
+Dcn_Igf1r,DCN,Dcn,Igf1r,Dcn,Igf1r,ECM-Receptor,,,,,PMID:16002400,scTrueChat_v1
+Nog_Bmpr1a,BMP,Nog,Bmpr1a,Nog,Bmpr1a,Secreted Signaling,,,,,PMID:8752214,scTrueChat_v1
+Nog_Bmpr1b,BMP,Nog,Bmpr1b,Nog,Bmpr1b,Secreted Signaling,,,,,PMID:8752214,scTrueChat_v1

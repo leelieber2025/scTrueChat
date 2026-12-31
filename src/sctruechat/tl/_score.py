@@ -1,0 +1,477 @@
+from __future__ import annotations
+
+import anndata as ad
+import numpy as np
+import pandas as pd
+import scipy.sparse as sp
+from scipy.stats import false_discovery_control, norm
+
+from ..db import load_cofactors, load_resource
+from ..db._resource import _infer_species
+from ._pathway import aggregate_pathways, signaling_roles
+
+
+def _compute_group_stats(
+    X: sp.spmatrix | np.ndarray,
+    labels: np.ndarray,
+    cell_types: list[str],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Compute per-cell-type gene means, expr_prop, and exact sparse transcriptome background.
+
+    Handles empty groups (``n_c == 0``) safely without division by zero, and
+    counts strictly positive entries (``sub > 0``) so explicit stored zeros in
+    sparse matrices are never counted as expressed.
+    """
+    n_ct = len(cell_types)
+    n_genes = X.shape[1]
+    is_sparse = sp.issparse(X)
+    if is_sparse and not sp.isspmatrix_csr(X):
+        X = X.tocsr()
+
+    gene_means = np.zeros((n_ct, n_genes), dtype=np.float64)
+    gene_props = np.zeros((n_ct, n_genes), dtype=np.float64)
+    ct_bg_mean = np.zeros(n_ct, dtype=np.float64)
+    ct_bg_std = np.ones(n_ct, dtype=np.float64)
+    ct_n_cells = np.zeros(n_ct, dtype=np.int64)
+
+    for i, ct in enumerate(cell_types):
+        idx = np.flatnonzero(labels == ct)
+        n_c = len(idx)
+        ct_n_cells[i] = n_c
+        if n_c == 0:
+            continue
+        sub = X[idx]
+        if is_sparse:
+            mean_vec = np.asarray(sub.mean(axis=0)).ravel()
+            # Use (sub > 0) rather than getnnz() so explicit stored zeros are excluded
+            prop_vec = np.asarray((sub > 0).sum(axis=0)).ravel() / float(n_c)
+            total_entries = float(n_c * n_genes)
+            sum_x = float(sub.data.sum())
+            sum_x2 = float(np.dot(sub.data, sub.data))
+            mu = sum_x / total_entries
+            var = max(sum_x2 / total_entries - mu * mu, 1e-12)
+        else:
+            arr = np.asarray(sub, dtype=np.float64)
+            mean_vec = arr.mean(axis=0)
+            prop_vec = (arr > 0).mean(axis=0)
+            mu = float(arr.mean())
+            var = max(float(arr.var()), 1e-12)
+
+        gene_means[i] = mean_vec
+        gene_props[i] = prop_vec
+        ct_bg_mean[i] = mu
+        ct_bg_std[i] = np.sqrt(var)
+
+    return gene_means, gene_props, ct_bg_mean, ct_bg_std, ct_n_cells
+
+
+def _pearson_residuals_matrix(gene_means: np.ndarray) -> np.ndarray:
+    """Contingency-table Pearson standardized residuals (cell_types x genes)."""
+    mat = np.maximum(gene_means, 0.0)
+    total = float(mat.sum())
+    if total <= 0:
+        return np.zeros_like(mat)
+    row_sum = mat.sum(axis=1, keepdims=True)
+    col_sum = mat.sum(axis=0, keepdims=True)
+    expected = (row_sum @ col_sum) / total
+    with np.errstate(divide="ignore", invalid="ignore"):
+        resid = np.where(expected > 0, (mat - expected) / np.sqrt(expected), 0.0)
+    return resid
+
+
+def _cofactor_factor(
+    gene_means: np.ndarray,
+    gene_to_idx: dict[str, int],
+    cofactors: dict[str, tuple[str, ...]],
+    pos_group: str,
+    neg_group: str,
+) -> np.ndarray:
+    """CellChat v2 cofactor modulation factor: (1 + agonist/coA) / (1 + antagonist/coI)."""
+    n_ct = gene_means.shape[0]
+    factor = np.ones(n_ct, dtype=np.float64)
+    if pos_group and pos_group in cofactors:
+        ids = [gene_to_idx[g] for g in cofactors[pos_group] if g in gene_to_idx]
+        if ids:
+            factor *= 1.0 + gene_means[:, ids].mean(axis=1)
+    if neg_group and neg_group in cofactors:
+        ids = [gene_to_idx[g] for g in cofactors[neg_group] if g in gene_to_idx]
+        if ids:
+            factor /= 1.0 + gene_means[:, ids].mean(axis=1)
+    return factor
+
+
+def _aggregate_complex(values: np.ndarray, policy: str) -> np.ndarray:
+    if values.shape[0] == 1:
+        return values[0]
+    if policy == "min":
+        return values.min(axis=0)
+    if policy == "gmean":
+        return np.exp(np.mean(np.log(np.maximum(values, 0.0) + 1e-12), axis=0)) - 1e-12
+    if policy == "mean":
+        return values.mean(axis=0)
+    raise ValueError(f"Unknown complex_policy {policy!r}. Choose from 'min', 'gmean', 'mean'.")
+
+
+def _permutation_pvalues(
+    X_sub: np.ndarray,
+    labels: np.ndarray,
+    cell_types: list[str],
+    valid_rows: list,
+    sub_gene_to_idx: dict[str, int],
+    cofactors: dict[str, tuple[str, ...]],
+    complex_policy: str,
+    obs_lr_means: list[tuple[np.ndarray, np.ndarray, np.ndarray]],
+    n_perms: int,
+    seed: int,
+) -> list[np.ndarray]:
+    """Cell-label permutation p-values using the exact same cofactor-modulated lr_means."""
+    rng = np.random.default_rng(seed)
+    n_ct = len(cell_types)
+    ct_to_code = {ct: i for i, ct in enumerate(cell_types)}
+    valid_mask = np.isin(labels, cell_types)
+    X_v = X_sub[valid_mask]
+    codes = np.array([ct_to_code[c] for c in labels[valid_mask]], dtype=np.int64)
+    ct_counts = np.bincount(codes, minlength=n_ct).astype(np.float64)[:, None]
+
+    n_genes_sub = X_v.shape[1]
+    exceed = [np.zeros(len(s_i), dtype=np.int64) for s_i, _, _ in obs_lr_means]
+
+    for _ in range(n_perms):
+        perm_codes = rng.permutation(codes)
+        perm_means = np.zeros((n_ct, n_genes_sub), dtype=np.float64)
+        np.add.at(perm_means, perm_codes, X_v)
+        perm_means /= ct_counts
+
+        for k, (row, (s_i, t_i, obs_val)) in enumerate(zip(valid_rows, obs_lr_means)):
+            l_ids = [sub_gene_to_idx[g] for g in row.ligand_subunits]
+            r_ids = [sub_gene_to_idx[g] for g in row.receptor_subunits]
+            l_m = _aggregate_complex(perm_means[:, l_ids].T, complex_policy)
+            r_m = _aggregate_complex(perm_means[:, r_ids].T, complex_policy)
+            if cofactors:
+                l_m = l_m * _cofactor_factor(
+                    perm_means, sub_gene_to_idx, cofactors, row.agonist, row.antagonist
+                )
+                r_m = r_m * _cofactor_factor(
+                    perm_means, sub_gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
+                )
+            perm_val = 0.5 * (l_m[s_i] + r_m[t_i])
+            exceed[k] += (perm_val >= obs_val)
+
+    return [(ex + 1.0) / (n_perms + 1.0) for ex in exceed]
+
+
+def communicate(
+    adata: ad.AnnData,
+    groupby: str,
+    resource: str | pd.DataFrame = "sctruechat_human",
+    *,
+    layer: str | None = None,
+    use_raw: bool = False,
+    annotation: str | list[str] | None = None,
+    groupby_pairs: pd.DataFrame | None = None,
+    expr_prop: float = 0.0,
+    min_cells: int = 5,
+    complex_policy: str = "min",
+    use_cofactors: bool = True,
+    bg_mode: str = "auto",
+    rank_scope: str = "interaction",
+    n_perms: int = 0,
+    seed: int = 1337,
+    pathway_method: str | None = "noisy_or",
+    key_added: str | None = "sctruechat",
+) -> pd.DataFrame:
+    """Infer cell-cell communication via orthogonal row-column normalization.
+
+    Combines two cell-count-invariant orthogonal estimators:
+
+    - **NATMI row specificity** (``natmi_spec``): fraction of a ligand/receptor's
+      total expression carried by each cell type (answers *"which cell types?"*).
+    - **scSeqComm transcriptome-wide column CDF** (``scseq_cdf``): normal CDF of
+      gene mean scaled by the cell type's full-transcriptome **standard deviation**
+      (cell-count invariant, avoiding standard-error saturation in abundant cell
+      types). Automatically switches to contingency-table **Pearson standardized
+      residuals** (``pearson_resid``) when ``bg_mode="pearson"`` or when
+      ``bg_mode="auto"`` detects a targeted gene panel (``n_vars < 500``).
+    - **Orthogonal rank product** (``ortho_score``): product of percentile ranks
+      of row specificity and column strength (computed within each interaction
+      by default via ``rank_scope="interaction"``, or globally across all pairs
+      via ``rank_scope="global"``).
+
+    Parameters
+    ----------
+    adata
+        Log-normalized AnnData object.
+    groupby
+        Column in ``adata.obs`` specifying cell-type labels.
+    resource
+        Built-in resource name (``"sctruechat_human"`` default,
+        ``"sctruechat_mouse"``, ``"cellchat_human"``, ``"cellchat_mouse"``,
+        ``"liana:<name>"``) or custom DataFrame with ``ligand`` and ``receptor``.
+    layer
+        Optional layer in ``adata.layers``; overrides ``use_raw`` and ``adata.X``.
+    use_raw
+        If ``True`` and ``layer is None``, use ``adata.raw.X`` and ``adata.raw.var_names``.
+    annotation
+        Optional CellChatDB annotation filter (e.g. ``"Secreted Signaling"``).
+    groupby_pairs
+        Optional DataFrame with ``source`` and ``target`` columns restricting
+        which cell-type pairs are evaluated.
+    expr_prop
+        Minimum fraction of expressing cells per subunit. Defaults to ``0.0``
+        (no upper-tail truncation or dropout cutoff).
+    min_cells
+        Minimum number of cells required for a cell type to be included.
+    complex_policy
+        How to aggregate multi-subunit complexes: ``"min"`` (default),
+        ``"gmean"``, or ``"mean"``.
+    use_cofactors
+        If ``True`` (default), modulates ligand/receptor means with CellChatDB v2
+        agonist/antagonist/co-receptor factors when available.
+    bg_mode
+        Column background estimator: ``"auto"`` (uses ``"full"`` when
+        ``n_vars >= 500`` else ``"pearson"``), ``"full"``, or ``"pearson"``.
+    rank_scope
+        Scope for ``ortho_score`` percentile ranks: ``"interaction"`` (default,
+        ranks cell-type pairs within each LR interaction) or ``"global"``
+        (ranks across all detected LR × cell-type pairs; useful when comparing
+        sparse interactions present in only a few cell pairs).
+    n_perms
+        Number of cell-label permutations for empirical p-values + BH FDR on
+        cofactor-modulated ``lr_means`` (``0`` disables permutation testing by
+        default).
+    seed
+        Random seed for permutation testing.
+    pathway_method
+        If not ``None``, automatically aggregates LR results into pathways
+        (``"noisy_or"``, ``"cellchat_sum"``, ``"max"``, ``"mean"``) and computes
+        ``signaling_roles`` in ``adata.uns[key_added]``.
+    key_added
+        If not ``None``, stores ``lr_res`` (and pathway/centrality tables) in
+        ``adata.uns[key_added]``.
+
+    Returns
+    -------
+    pd.DataFrame
+        Directed ``(source, target, interaction_name)`` communication table.
+    """
+    if groupby not in adata.obs.columns:
+        raise KeyError(f"Column {groupby!r} not found in adata.obs.")
+    if bg_mode not in {"auto", "full", "pearson"}:
+        raise ValueError(f"Unknown bg_mode {bg_mode!r}. Choose from 'auto', 'full', 'pearson'.")
+    if rank_scope not in {"interaction", "global"}:
+        raise ValueError(f"Unknown rank_scope {rank_scope!r}. Choose from 'interaction', 'global'.")
+
+    res_df = load_resource(resource, annotation=annotation)
+    species = _infer_species(resource)
+    cofactors = load_cofactors(species) if (use_cofactors and species is not None) else {}
+
+    if layer is not None:
+        X = adata.layers[layer]
+        var_names = adata.var_names
+    elif use_raw and adata.raw is not None:
+        X = adata.raw.X
+        var_names = adata.raw.var_names
+    else:
+        X = adata.X
+        var_names = adata.var_names
+
+    labels = adata.obs[groupby].astype(str).to_numpy()
+    counts = pd.Series(labels).value_counts()
+    cell_types = sorted(counts[counts >= min_cells].index.tolist())
+    if len(cell_types) < 2:
+        raise ValueError(
+            f"Need at least 2 cell types with >= {min_cells} cells; found {len(cell_types)}."
+        )
+
+    effective_bg = bg_mode
+    if bg_mode == "auto":
+        effective_bg = "full" if len(var_names) >= 500 else "pearson"
+
+    gene_to_idx = {g: i for i, g in enumerate(var_names)}
+    gene_means, gene_props, ct_bg_mean, ct_bg_std, _ = _compute_group_stats(
+        X, labels, cell_types
+    )
+    pearson_mat = _pearson_residuals_matrix(gene_means) if effective_bg == "pearson" else None
+
+    valid_rows = [
+        row
+        for row in res_df.itertuples(index=False)
+        if all(g in gene_to_idx for g in row.ligand_subunits)
+        and all(g in gene_to_idx for g in row.receptor_subunits)
+    ]
+    if not valid_rows:
+        raise ValueError("No ligand-receptor pairs from the resource match adata.var_names.")
+
+    n_ct = len(cell_types)
+    ct_arr = np.array(cell_types)
+    ct_to_idx = {ct: i for i, ct in enumerate(cell_types)}
+
+    if groupby_pairs is not None:
+        if not {"source", "target"}.issubset(groupby_pairs.columns):
+            raise ValueError("groupby_pairs must contain 'source' and 'target' columns.")
+        pair_df = groupby_pairs[
+            groupby_pairs["source"].isin(ct_to_idx) & groupby_pairs["target"].isin(ct_to_idx)
+        ].drop_duplicates(subset=["source", "target"])
+        src_idx = pair_df["source"].map(ct_to_idx).to_numpy(dtype=np.int64)
+        tgt_idx = pair_df["target"].map(ct_to_idx).to_numpy(dtype=np.int64)
+    else:
+        src_idx = np.repeat(np.arange(n_ct), n_ct)
+        tgt_idx = np.tile(np.arange(n_ct), n_ct)
+
+    records = []
+    obs_for_perms: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    kept_rows = []
+
+    for row in valid_rows:
+        l_ids = [gene_to_idx[g] for g in row.ligand_subunits]
+        r_ids = [gene_to_idx[g] for g in row.receptor_subunits]
+
+        l_mean = _aggregate_complex(gene_means[:, l_ids].T, complex_policy)
+        r_mean = _aggregate_complex(gene_means[:, r_ids].T, complex_policy)
+        if cofactors:
+            l_mean = l_mean * _cofactor_factor(
+                gene_means, gene_to_idx, cofactors, row.agonist, row.antagonist
+            )
+            r_mean = r_mean * _cofactor_factor(
+                gene_means, gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
+            )
+        l_prop = gene_props[:, l_ids].min(axis=1)
+        r_prop = gene_props[:, r_ids].min(axis=1)
+
+        # Row specificity (NATMI): fraction of total expression across cell types
+        l_sum = l_mean.sum()
+        r_sum = r_mean.sum()
+        l_spec = (l_mean / l_sum) if l_sum > 0 else np.zeros(n_ct)
+        r_spec = (r_mean / r_sum) if r_sum > 0 else np.zeros(n_ct)
+
+        # Column transcriptome-wide normal CDF scaled by SD (cell-count invariant)
+        l_cdf = np.where(l_mean > 0, norm.cdf(l_mean, loc=ct_bg_mean, scale=ct_bg_std), 0.0)
+        r_cdf = np.where(r_mean > 0, norm.cdf(r_mean, loc=ct_bg_mean, scale=ct_bg_std), 0.0)
+
+        pass_mask = (l_prop[src_idx] >= expr_prop) & (r_prop[tgt_idx] >= expr_prop)
+        if expr_prop == 0.0:
+            pass_mask &= (l_mean[src_idx] > 0) & (r_mean[tgt_idx] > 0)
+        if not np.any(pass_mask):
+            continue
+
+        s_i = src_idx[pass_mask]
+        t_i = tgt_idx[pass_mask]
+
+        natmi_spec = l_spec[s_i] * r_spec[t_i]
+        scseq_cdf = np.minimum(l_cdf[s_i], r_cdf[t_i])
+        lr_means = 0.5 * (l_mean[s_i] + r_mean[t_i])
+
+        if effective_bg == "pearson" and pearson_mat is not None:
+            l_res = _aggregate_complex(pearson_mat[:, l_ids].T, complex_policy)
+            r_res = _aggregate_complex(pearson_mat[:, r_ids].T, complex_policy)
+            pearson_score = np.minimum(l_res[s_i], r_res[t_i])
+            col_vec = pearson_score
+        else:
+            pearson_score = None
+            col_vec = scseq_cdf
+
+        if rank_scope == "interaction":
+            r_natmi = pd.Series(natmi_spec).rank(pct=True).to_numpy()
+            r_col = pd.Series(col_vec).rank(pct=True).to_numpy()
+            ortho_score = r_natmi * r_col
+        else:
+            ortho_score = np.zeros(len(s_i), dtype=np.float64)
+
+        data = {
+            "source": ct_arr[s_i],
+            "target": ct_arr[t_i],
+            "interaction_name": row.interaction_name,
+            "pathway_name": row.pathway_name,
+            "ligand": row.ligand,
+            "receptor": row.receptor,
+            "annotation": row.annotation,
+            "ligand_mean": l_mean[s_i],
+            "receptor_mean": r_mean[t_i],
+            "ligand_prop": l_prop[s_i],
+            "receptor_prop": r_prop[t_i],
+            "ligand_spec": l_spec[s_i],
+            "receptor_spec": r_spec[t_i],
+            "ligand_cdf": l_cdf[s_i],
+            "receptor_cdf": r_cdf[t_i],
+            "lr_means": lr_means,
+            "natmi_spec": natmi_spec,
+            "scseq_cdf": scseq_cdf,
+            "ortho_score": ortho_score,
+        }
+        if pearson_score is not None:
+            data["pearson_resid"] = pearson_score
+
+        records.append(pd.DataFrame(data))
+        if n_perms > 0:
+            kept_rows.append(row)
+            obs_for_perms.append((s_i, t_i, lr_means))
+
+    if n_perms > 0 and kept_rows:
+        used_genes = set()
+        for row in kept_rows:
+            used_genes.update(row.ligand_subunits)
+            used_genes.update(row.receptor_subunits)
+            if cofactors:
+                for grp_name in (row.agonist, row.antagonist, row.co_A_receptor, row.co_I_receptor):
+                    if grp_name and grp_name in cofactors:
+                        used_genes.update(g for g in cofactors[grp_name] if g in gene_to_idx)
+        used_genes_list = sorted(used_genes)
+        used_idx = [gene_to_idx[g] for g in used_genes_list]
+        sub_gene_to_idx = {g: i for i, g in enumerate(used_genes_list)}
+        X_sub = X[:, used_idx]
+        if sp.issparse(X_sub):
+            X_sub = X_sub.toarray()
+        X_sub = np.asarray(X_sub, dtype=np.float64)
+        pvals = _permutation_pvalues(
+            X_sub, labels, cell_types, kept_rows, sub_gene_to_idx,
+            cofactors, complex_policy, obs_for_perms, n_perms, seed,
+        )
+        for rec, pv in zip(records, pvals):
+            rec["pvalue"] = pv
+
+    if not records:
+        cols = [
+            "source", "target", "interaction_name", "pathway_name",
+            "ligand", "receptor", "annotation", "ligand_mean", "receptor_mean",
+            "ligand_prop", "receptor_prop", "ligand_spec", "receptor_spec",
+            "ligand_cdf", "receptor_cdf", "lr_means", "natmi_spec",
+            "scseq_cdf", "ortho_score",
+        ]
+        if effective_bg == "pearson":
+            cols.append("pearson_resid")
+        if n_perms > 0:
+            cols.extend(["pvalue", "fdr"])
+        out = pd.DataFrame(columns=cols)
+    else:
+        out = pd.concat(records, ignore_index=True)
+        if rank_scope == "global":
+            col_key = "pearson_resid" if effective_bg == "pearson" else "scseq_cdf"
+            out["ortho_score"] = (
+                out["natmi_spec"].rank(pct=True).to_numpy()
+                * out[col_key].rank(pct=True).to_numpy()
+            )
+        if n_perms > 0:
+            out["fdr"] = false_discovery_control(
+                np.clip(out["pvalue"].to_numpy(dtype=np.float64), 0.0, 1.0), method="bh"
+            )
+        out = out.sort_values("ortho_score", ascending=False).reset_index(drop=True)
+
+    if key_added is not None:
+        adata.uns.setdefault(key_added, {})
+        adata.uns[key_added]["lr_res"] = out
+        adata.uns[key_added]["params"] = {
+            "groupby": groupby,
+            "expr_prop": expr_prop,
+            "complex_policy": complex_policy,
+            "use_cofactors": use_cofactors,
+            "bg_mode": effective_bg,
+            "rank_scope": rank_scope,
+            "n_perms": n_perms,
+            "pathway_method": pathway_method,
+        }
+        if pathway_method is not None:
+            pw_res = aggregate_pathways(out, method=pathway_method)
+            adata.uns[key_added]["pathway_res"] = pw_res
+            adata.uns[key_added]["signaling_roles"] = signaling_roles(pw_res)
+
+    return out

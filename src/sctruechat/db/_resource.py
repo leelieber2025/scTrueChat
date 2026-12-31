@@ -1,0 +1,189 @@
+from __future__ import annotations
+
+import re
+from importlib import resources
+
+import pandas as pd
+
+_BASE_FILES = {
+    "cellchat_human": ("cellchatdb_human.csv", None),
+    "cellchat_mouse": ("cellchatdb_mouse.csv", None),
+    "sctruechat_human": ("cellchatdb_human.csv", "sctruechat_supplement_human.csv"),
+    "sctruechat_mouse": ("cellchatdb_mouse.csv", "sctruechat_supplement_mouse.csv"),
+}
+
+_COFACTOR_FILES = {
+    "human": "cellchatdb_human_cofactor.csv",
+    "mouse": "cellchatdb_mouse_cofactor.csv",
+}
+
+_RELAY_FILES = {
+    "human": "relay_prior_human.csv",
+    "mouse": "relay_prior_mouse.csv",
+}
+
+
+def list_resources() -> list[str]:
+    """Return names of built-in ligand-receptor resources."""
+    return sorted(_BASE_FILES.keys())
+
+
+def _parse_subunits(value: str) -> tuple[str, ...]:
+    if pd.isna(value):
+        return ()
+    tokens = [t.strip() for t in re.split(r"[_\s+,]+", str(value)) if t.strip()]
+    return tuple(tokens)
+
+
+def load_cofactors(species: str = "human") -> dict[str, tuple[str, ...]]:
+    """Load CellChatDB v2 cofactor group-to-genes mapping (agonist/antagonist/co-receptor).
+
+    Parameters
+    ----------
+    species
+        ``"human"`` or ``"mouse"``.
+
+    Returns
+    -------
+    dict[str, tuple[str, ...]]
+        Mapping from cofactor group name (e.g. ``"TGFb agonist"``) to tuple of
+        gene symbols.
+    """
+    if species not in _COFACTOR_FILES:
+        raise ValueError(f"Unknown species {species!r}. Choose from {sorted(_COFACTOR_FILES)}.")
+    data_file = resources.files("sctruechat.db").joinpath("data", _COFACTOR_FILES[species])
+    with data_file.open("r", encoding="utf-8") as fh:
+        df = pd.read_csv(fh, index_col=0)
+
+    mapping: dict[str, tuple[str, ...]] = {}
+    for name, row in df.iterrows():
+        genes = tuple(
+            str(v).strip()
+            for v in row.values
+            if pd.notna(v) and str(v).strip() != ""
+        )
+        if genes:
+            mapping[str(name).strip()] = genes
+    return mapping
+
+
+def load_relay_prior(species: str = "human") -> pd.DataFrame:
+    """Load perturbation-calibrated primary-to-secondary secreted ligand relay prior.
+
+    Extracted from Parse 10M Cytokine perturbation DEGs (382 empirically induced
+    ``primary_ligand -> relay_ligand`` pairs) and validated zero-shot on Mouse
+    *in vivo* Immune Dictionary.
+    """
+    if species not in _RELAY_FILES:
+        raise ValueError(f"Unknown species {species!r}. Choose from {sorted(_RELAY_FILES)}.")
+    data_file = resources.files("sctruechat.db").joinpath("data", _RELAY_FILES[species])
+    with data_file.open("r", encoding="utf-8") as fh:
+        return pd.read_csv(fh)
+
+
+def _infer_species(resource: str | pd.DataFrame) -> str | None:
+    if isinstance(resource, str):
+        if "mouse" in resource:
+            return "mouse"
+        if "human" in resource:
+            return "human"
+    return None
+
+
+def load_resource(
+    resource: str | pd.DataFrame = "sctruechat_human",
+    annotation: str | list[str] | None = None,
+) -> pd.DataFrame:
+    """Load a standardized ligand-receptor-pathway resource table.
+
+    Built-in resources:
+    - ``"sctruechat_human"`` / ``"sctruechat_mouse"``: CellChatDB v2 enriched
+      with perturbation-validated 2019–2025 cytokine & immune checkpoint pairs
+      (IFN-λ1/2/3/4, IL-35, IL-17D–CD93, IL-1Ra/IL-36Ra, FGL1–LAG3,
+      CD24–SIGLEC10, VISTA–PSGL-1, GDF15–GFRAL/RET, Decorin, Noggin).
+    - ``"cellchat_human"`` / ``"cellchat_mouse"``: Official CellChatDB v2.
+    - ``"liana:<name>"``: Any LIANA resource (e.g. ``"liana:consensus"``) if
+      ``liana`` is installed.
+    - Custom ``pd.DataFrame`` with at least ``ligand`` and ``receptor`` columns.
+
+    Parameters
+    ----------
+    resource
+        Built-in resource name, ``"liana:<name>"``, or custom DataFrame.
+    annotation
+        Optional CellChatDB annotation filter (e.g. ``"Secreted Signaling"``).
+
+    Returns
+    -------
+    pd.DataFrame
+        Standardized LR table with subunit tuples, pathway, annotation, and
+        optional CellChatDB cofactor columns.
+    """
+    if isinstance(resource, pd.DataFrame):
+        df = resource.copy()
+    elif isinstance(resource, str) and resource in _BASE_FILES:
+        base_file, supp_file = _BASE_FILES[resource]
+        with resources.files("sctruechat.db").joinpath("data", base_file).open(
+            "r", encoding="utf-8"
+        ) as fh:
+            df = pd.read_csv(fh)
+        if supp_file is not None:
+            with resources.files("sctruechat.db").joinpath("data", supp_file).open(
+                "r", encoding="utf-8"
+            ) as fh:
+                supp = pd.read_csv(fh)
+            df = pd.concat([df, supp], ignore_index=True)
+    elif isinstance(resource, str) and resource.startswith("liana:"):
+        liana_name = resource.split(":", 1)[1]
+        try:
+            import liana as li
+        except ImportError as exc:
+            raise ImportError(
+                "Install 'liana' to load 'liana:<name>' resources, or use a built-in resource."
+            ) from exc
+        df = li.resource.select_resource(liana_name).copy()
+    else:
+        raise ValueError(
+            f"Unknown resource {resource!r}. Available built-in resources: {list_resources()}"
+        )
+
+    if "ligand" not in df.columns or "receptor" not in df.columns:
+        raise ValueError("Resource DataFrame must contain 'ligand' and 'receptor' columns.")
+
+    if "pathway_name" not in df.columns:
+        df["pathway_name"] = df["ligand"].astype(str)
+    if "interaction_name" not in df.columns:
+        df["interaction_name"] = df["ligand"].astype(str) + "_" + df["receptor"].astype(str)
+    if "annotation" not in df.columns:
+        df["annotation"] = "Unknown"
+
+    if annotation is not None:
+        allowed = {annotation} if isinstance(annotation, str) else set(annotation)
+        df = df[df["annotation"].isin(allowed)].copy()
+
+    lig_col = "ligand.symbol" if "ligand.symbol" in df.columns else "ligand"
+    rec_col = "receptor.symbol" if "receptor.symbol" in df.columns else "receptor"
+
+    out = pd.DataFrame(
+        {
+            "interaction_name": df["interaction_name"].astype(str).values,
+            "pathway_name": df["pathway_name"].astype(str).values,
+            "ligand": df["ligand"].astype(str).values,
+            "receptor": df["receptor"].astype(str).values,
+            "ligand_subunits": [_parse_subunits(v) for v in df[lig_col].values],
+            "receptor_subunits": [_parse_subunits(v) for v in df[rec_col].values],
+            "annotation": df["annotation"].astype(str).values,
+        }
+    )
+    for cf_col in ("agonist", "antagonist", "co_A_receptor", "co_I_receptor"):
+        if cf_col in df.columns:
+            out[cf_col] = df[cf_col].fillna("").astype(str).str.strip().values
+        else:
+            out[cf_col] = ""
+
+    out = (
+        out[out["ligand_subunits"].map(len).gt(0) & out["receptor_subunits"].map(len).gt(0)]
+        .drop_duplicates(subset=["interaction_name"])
+        .reset_index(drop=True)
+    )
+    return out
