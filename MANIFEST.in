@@ -1,0 +1,53 @@
+# Source distribution (sdist) contents for PyPI / GitHub source installs.
+# The wheel only ships the runtime package (src/sctruechat + bundled CSV data).
+
+include LICENSE
+include README.md
+include CHANGELOG.md
+include SECURITY.md
+include CITATION.cff
+include pyproject.toml
+include MANIFEST.in
+include .gitignore
+include .readthedocs.yaml
+
+recursive-include src/sctruechat/db/data *.csv
+
+graft tests
+graft docs
+prune docs/_build
+# Executed tutorial notebooks are large; keep markdown docs in the sdist.
+recursive-exclude docs *.ipynb
+
+# Local/internal notes and benchmark scripts stay out of PyPI releases.
+exclude AGENTS.md
+exclude DEV_NOTES.md
+exclude HANDOFF.md
+exclude review.md
+exclude re.md
+prune benchmark
+
+# Editor/notebook checkpoint litter (MANIFEST reads the filesystem, not git).
+global-exclude *-checkpoint.*
+global-exclude *.ipynb_checkpoints
+global-exclude *.ipynb_checkpoints/*
+
+graft .github/workflows
+
+recursive-exclude src/sctruechat.egg-info *
+prune build
+prune dist
+prune data
+prune .git
+prune .mypy_cache
+prune .pytest_cache
+prune .ruff_cache
+prune .tox
+prune htmlcov
+global-exclude *.pyc
+global-exclude __pycache__/*
+global-exclude *.egg-info
+global-exclude *.egg-info/*
+global-exclude *.h5ad
+global-exclude *.zip
+global-exclude .DS_Store
