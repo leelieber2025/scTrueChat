@@ -2,8 +2,15 @@
 
 ## What input normalization does `scTrueChat` expect?
 
-Standard log-normalized expression (`sc.pp.normalize_total` followed by
-`sc.pp.log1p`) in `adata.X`, or in a named layer passed via `layer=...`.
+`scTrueChat` accepts either raw counts or log-normalized expression:
+
+- If `adata.layers["counts"]` contains non-negative integer counts (or if
+  `adata.X` contains raw integer counts with `max > 50`), `scTrueChat`
+  automatically applies library-size normalization (`1e4`) and `log1p`.
+- If `adata.X` (or the specified `layer` / `adata.raw`) is already
+  log-normalized, it is detected and used directly without double-logging.
+- A warning is emitted if the matrix contains negative (scaled/z-scored) values
+  or has fewer genes than `adata.raw` (for example, after subsetting to HVGs).
 
 ## Why is `expr_prop=0.0` the default?
 

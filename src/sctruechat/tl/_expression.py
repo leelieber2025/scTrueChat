@@ -1,7 +1,120 @@
 from __future__ import annotations
 
+import logging
+import warnings
+
+import anndata as ad
 import numpy as np
 import pandas as pd
+import scipy.sparse as sp
+
+logger = logging.getLogger(__name__)
+
+
+def _matrix_min_max_is_int(X: sp.spmatrix | np.ndarray) -> tuple[float, float, bool]:
+    """Inspect min, max, and integrality without densifying sparse matrices."""
+    vals = X.data if sp.issparse(X) else np.asarray(X).ravel()
+    if vals.size == 0:
+        return 0.0, 0.0, True
+    vmin = float(vals.min())
+    vmax = float(vals.max())
+    sample = vals if vals.size <= 50_000 else vals[:50_000]
+    is_int = bool(np.allclose(sample, np.round(sample), atol=1e-6))
+    return vmin, vmax, is_int
+
+
+def _normalize_log1p_cp10k(
+    X: sp.spmatrix | np.ndarray, target_sum: float = 1e4
+) -> sp.csr_matrix | np.ndarray:
+    """Sparse-safe library-size normalization (CP10k) followed by ``log1p``."""
+    if sp.issparse(X):
+        mat = X.tocsr().astype(np.float64, copy=True)
+        row_sums = np.asarray(mat.sum(axis=1)).ravel()
+        safe = np.where(row_sums > 0, row_sums, 1.0)
+        scale = np.where(row_sums > 0, target_sum / safe, 0.0)
+        mat.data *= np.repeat(scale, np.diff(mat.indptr))
+        np.log1p(mat.data, out=mat.data)
+        return mat
+    arr = np.asarray(X, dtype=np.float64).copy()
+    row_sums = arr.sum(axis=1, keepdims=True)
+    safe = np.where(row_sums > 0, row_sums, 1.0)
+    arr *= np.where(row_sums > 0, target_sum / safe, 0.0)
+    np.log1p(arr, out=arr)
+    return arr
+
+
+def resolve_expression_matrix(
+    adata: ad.AnnData,
+    *,
+    layer: str | None = None,
+    use_raw: bool = False,
+) -> tuple[sp.spmatrix | np.ndarray, pd.Index, str]:
+    """Select and validate the expression matrix, auto-normalizing raw counts when detected.
+
+    Priority when ``layer is None`` and ``use_raw is False``:
+    1. ``adata.layers["counts"]`` if present and non-negative integer counts (auto CP10k + log1p).
+    2. ``adata.X``: auto CP10k + log1p if raw integer counts (``max > 50``), otherwise used as
+       log-normalized expression without double-logging.
+
+    Emits ``UserWarning`` when negative/scaled values are detected or when ``adata.X`` has fewer
+    genes than ``adata.raw`` (e.g., an HVG-subsetted matrix).
+    """
+    if layer is not None:
+        X, var_names = adata.layers[layer], adata.var_names
+        source = f"layer:{layer}"
+    elif use_raw:
+        if adata.raw is None:
+            raise ValueError("use_raw=True requested, but adata.raw is None.")
+        X, var_names = adata.raw.X, adata.raw.var_names
+        source = "raw"
+    elif "counts" in adata.layers:
+        X_c = adata.layers["counts"]
+        vmin_c, vmax_c, is_int_c = _matrix_min_max_is_int(X_c)
+        if vmin_c >= -1e-6 and vmax_c > 0 and is_int_c:
+            if adata.raw is not None and adata.raw.n_vars > adata.n_vars:
+                warnings.warn(
+                    f"adata has {adata.n_vars} genes whereas adata.raw has {adata.raw.n_vars} "
+                    "genes; pass use_raw=True if ligands/receptors were subsetted out.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+            logger.info("Using adata.layers['counts'] with automatic CP10k + log1p normalization.")
+            return _normalize_log1p_cp10k(X_c), adata.var_names, "counts_layer_normalized"
+        X, var_names = adata.X, adata.var_names
+        source = "X"
+    else:
+        X, var_names = adata.X, adata.var_names
+        source = "X"
+
+    if not use_raw and layer is None and adata.raw is not None and adata.raw.n_vars > adata.n_vars:
+        warnings.warn(
+            f"adata.X has {adata.n_vars} genes whereas adata.raw has {adata.raw.n_vars} genes "
+            "(likely subsetted to HVGs); pass use_raw=True to score on the full transcriptome.",
+            UserWarning,
+            stacklevel=3,
+        )
+
+    vmin, vmax, is_int = _matrix_min_max_is_int(X)
+    if vmin < -1e-6:
+        warnings.warn(
+            f"Input matrix ({source}) contains negative values (min={vmin:.2f}), which looks like "
+            "scaled/z-scored data. scTrueChat expects raw counts (layers['counts']) or "
+            "non-negative log-normalized expression; pass layer=... or use_raw=True.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return X, var_names, f"{source}_negative_warned"
+
+    if vmax > 50.0 and is_int:
+        logger.info(
+            "Detected raw integer counts in %s (max=%.0f); applying CP10k + log1p normalization.",
+            source,
+            vmax,
+        )
+        return _normalize_log1p_cp10k(X), var_names, f"{source}_auto_normalized"
+
+    logger.info("Detected log-normalized expression in %s (max=%.2f); using directly.", source, vmax)
+    return X, var_names, f"{source}_log_normalized"
 
 
 def round_significant(x: np.ndarray, digits: int = 10) -> np.ndarray:

@@ -16,6 +16,7 @@ from ._expression import (
     cofactor_factor,
     lr_expression,
     rank_pct,
+    resolve_expression_matrix,
     v3b_side_score,
 )
 from ._pathway import aggregate_pathways, signaling_roles
@@ -154,26 +155,28 @@ def communicate(
     pathway_method: str | None = "noisy_or",
     key_added: str | None = "sctruechat",
 ) -> pd.DataFrame:
-    """Infer cell-cell communication via orthogonal row-column normalization.
+    """Infer cell-cell communication. The primary score is ``natmi_spec``.
 
-    Combines two cell-count-invariant orthogonal estimators:
+    ``natmi_spec`` is a square-root-stabilized, soft-complex NATMI specificity:
 
-    - **Sqrt-stabilized soft-complex NATMI specificity** (``natmi_spec``):
-      per-subunit ``sqrt(mean)`` row specificity combined across heteromeric
-      subunits via soft geometric mean (``eps = 0.01 / n_ct``), modulated by
-      CellChat v2 cofactors and row-normalized across cell types. Rescues
-      single-subunit scRNA-seq dropout while staying strictly 0 when all
-      subunits are unexpressed.
-    - **scSeqComm transcriptome-wide column CDF** (``scseq_cdf``): normal CDF of
-      gene mean scaled by the cell type's full-transcriptome **standard deviation**
-      (cell-count invariant, avoiding standard-error saturation in abundant cell
-      types). Automatically switches to contingency-table **Pearson standardized
-      residuals** (``pearson_resid``) when ``bg_mode="pearson"`` or when
-      ``bg_mode="auto"`` detects a targeted gene panel (``n_vars < 500``).
-    - **Orthogonal rank product** (``ortho_score``): product of percentile ranks
-      of row specificity and column strength (computed within each interaction
-      by default via ``rank_scope="interaction"``, or globally across all pairs
-      via ``rank_scope="global"``).
+    - Each subunit is ``sqrt(mean)``, divided by its sum across cell types.
+    - Heteromeric subunits combine by a soft geometric mean
+      (``eps = 0.01 / n_ct``). The complex is strictly 0 when every subunit
+      is unexpressed, and a single detected subunit is not zeroed out.
+    - CellChatDB v2 cofactors rescale the score, which is then row-normalized
+      across cell types.
+
+    The table also reports two diagnostics. They are not the default score:
+
+    - ``scseq_cdf``: normal CDF of the gene mean against the cell type's
+      full-transcriptome standard deviation, not the standard error, so the
+      value does not grow with the number of cells. ``bg_mode="pearson"``,
+      and ``bg_mode="auto"`` when ``n_vars < 500``, use Pearson standardized
+      residuals (``pearson_resid``) instead.
+    - ``ortho_score``: product of the percentile ranks of ``natmi_spec`` and
+      the column strength. Ranks are taken within each interaction
+      (``rank_scope="interaction"``) or across all pairs
+      (``rank_scope="global"``).
 
     Parameters
     ----------
@@ -258,17 +261,7 @@ def communicate(
     species = _infer_species(resource)
     cofactors = load_cofactors(species) if (use_cofactors and species is not None) else {}
 
-    if layer is not None:
-        X = adata.layers[layer]
-        var_names = adata.var_names
-    elif use_raw:
-        if adata.raw is None:
-            raise ValueError("use_raw=True requested, but adata.raw is None.")
-        X = adata.raw.X
-        var_names = adata.raw.var_names
-    else:
-        X = adata.X
-        var_names = adata.var_names
+    X, var_names, input_norm = resolve_expression_matrix(adata, layer=layer, use_raw=use_raw)
 
     labels = adata.obs[groupby].astype(str).to_numpy()
     counts = pd.Series(labels).value_counts()
@@ -518,6 +511,7 @@ def communicate(
                 "complex_policy": complex_policy,
                 "use_cofactors": use_cofactors,
                 "denoise": denoise,
+                "input_norm": input_norm,
                 "bg_mode": effective_bg,
                 "rank_scope": rank_scope,
                 "spatial_key": spatial_key,

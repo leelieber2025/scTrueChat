@@ -9,7 +9,13 @@ from ..db import load_cofactors, load_resource
 from ..db._resource import _infer_species
 from ._expression import aggregate_complex as _aggregate_complex
 from ._expression import cofactor_factor as _cofactor_factor
-from ._expression import rank_pct, round_significant, v3b_side_ref, v3b_side_score
+from ._expression import (
+    rank_pct,
+    resolve_expression_matrix,
+    round_significant,
+    v3b_side_ref,
+    v3b_side_score,
+)
 from ._pathway import aggregate_pathways
 from ._score import _compute_group_stats
 
@@ -63,14 +69,7 @@ def compare_multi_conditions(
     species = _infer_species(resource)
     cofactors = load_cofactors(species) if (use_cofactors and species is not None) else {}
 
-    if layer is not None:
-        X_all, var_names = adata.layers[layer], adata.var_names
-    elif use_raw:
-        if adata.raw is None:
-            raise ValueError("use_raw=True requested, but adata.raw is None.")
-        X_all, var_names = adata.raw.X, adata.raw.var_names
-    else:
-        X_all, var_names = adata.X, adata.var_names
+    X_all, var_names, _ = resolve_expression_matrix(adata, layer=layer, use_raw=use_raw)
 
     # Determine union of cell types meeting min_cells in at least one condition
     ct_set: set[str] = set()

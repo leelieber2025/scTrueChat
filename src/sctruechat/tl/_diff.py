@@ -14,6 +14,7 @@ from ._downstream import compute_differential_downstream
 from ._expression import (
     cofactor_factor,
     lr_expression,
+    resolve_expression_matrix,
     round_significant,
     v3b_side_ref,
     v3b_side_score,
@@ -170,14 +171,7 @@ def compare_conditions(
     if n_draws < 1:
         raise ValueError(f"n_draws must be at least 1, got {n_draws}.")
 
-    if layer is not None:
-        X, var_names = adata.layers[layer], adata.var_names
-    elif use_raw:
-        if adata.raw is None:
-            raise ValueError("use_raw=True requested, but adata.raw is None.")
-        X, var_names = adata.raw.X, adata.raw.var_names
-    else:
-        X, var_names = adata.X, adata.var_names
+    X, var_names, _ = resolve_expression_matrix(adata, layer=layer, use_raw=use_raw)
     X = sp.csr_matrix(X)
 
     cond = adata.obs[condition_key].astype(str).to_numpy()

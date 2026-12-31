@@ -378,3 +378,55 @@ def test_v3b_rescues_single_subunit_dropout_and_zeros_all_absent():
     m_partial = multi[(multi["source"] == "Sender") & (multi["target"] == "Partial")].set_index("condition")
     assert m_partial.loc["b", "natmi_spec"] > m_partial.loc["a", "natmi_spec"] > 0.0
 
+
+def test_input_normalization_detection_and_warnings():
+    """Auto-normalizes layers['counts'] or raw integer X; warns on scaled X or HVG-subsetted X."""
+    genes = ["L1", "R1", "BG1", "BG2", "BG3"]
+    obs = pd.DataFrame({"ct": ["A"] * 10 + ["B"] * 10})
+    res_df = pd.DataFrame({"ligand": ["L1"], "receptor": ["R1"], "pathway_name": ["P1"]})
+
+    # 1. layers["counts"] is auto-normalized to CP10k + log1p
+    raw_counts = np.full((20, 5), 10.0, dtype=np.float32)
+    raw_counts[:10, 0] = 100.0
+    raw_counts[10:, 1] = 100.0
+    ad_counts = ad.AnnData(
+        sp.csr_matrix(np.zeros_like(raw_counts)),
+        obs=obs.copy(),
+        var=pd.DataFrame(index=genes),
+        layers={"counts": sp.csr_matrix(raw_counts)},
+    )
+    lr_c = stc.tl.communicate(ad_counts, "ct", resource=res_df, pathway_method=None)
+    assert ad_counts.uns["sctruechat"]["params"]["input_norm"] == "counts_layer_normalized"
+    assert not lr_c.empty
+
+    # 2. Raw integer counts in adata.X (max > 50) are auto-normalized; matches layers["counts"]
+    ad_raw_x = ad.AnnData(sp.csr_matrix(raw_counts), obs=obs.copy(), var=pd.DataFrame(index=genes))
+    lr_rx = stc.tl.communicate(ad_raw_x, "ct", resource=res_df, pathway_method=None)
+    assert ad_raw_x.uns["sctruechat"]["params"]["input_norm"] == "X_auto_normalized"
+    np.testing.assert_allclose(lr_c["natmi_spec"], lr_rx["natmi_spec"], atol=1e-12)
+
+    # 3. Scaled/negative adata.X emits UserWarning
+    ad_neg = ad.AnnData(
+        np.where(raw_counts > 50, 2.0, -1.0).astype(np.float32),
+        obs=obs.copy(),
+        var=pd.DataFrame(index=genes),
+    )
+    with pytest.warns(UserWarning, match="negative values"):
+        stc.tl.communicate(ad_neg, "ct", resource=res_df, pathway_method=None)
+
+    # 4. Subsetted adata.X with larger adata.raw emits UserWarning
+    ad_sub = ad.AnnData(
+        sp.csr_matrix(np.log1p(raw_counts[:, :3])),
+        obs=obs.copy(),
+        var=pd.DataFrame(index=genes[:3]),
+    )
+    ad_full = ad.AnnData(
+        sp.csr_matrix(np.log1p(raw_counts)),
+        obs=obs.copy(),
+        var=pd.DataFrame(index=genes),
+    )
+    ad_sub.raw = ad_full
+    with pytest.warns(UserWarning, match="fewer genes|adata.raw"):
+        stc.tl.communicate(ad_sub, "ct", resource=res_df, pathway_method=None)
+
+

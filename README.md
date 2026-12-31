@@ -27,7 +27,9 @@ Full documentation: **[sctruechat.readthedocs.io](https://sctruechat.readthedocs
 
 ## Install
 
-Requires Python 3.10+ and log-normalized expression in `adata.X` (or a `layer`).
+Requires Python 3.10+ and an `AnnData` object with raw counts (in
+`adata.layers["counts"]` or `adata.X`, auto-normalized internally) or
+log-normalized expression in `adata.X`.
 
 ```bash
 pip install sctruechat
