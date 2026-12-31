@@ -2,10 +2,11 @@
 
 All notable changes to **scTrueChat** are documented in this file.
 
-## [Unreleased]
+## [0.2.1] - 2026-12-31
 
 ### Added
 - Optional self-supervised whole-transcriptome Empirical-Bayes denoising (`denoise=True`, default `False`) in `stc.tl.communicate`, shrinking sparse ligand/receptor `sqrt(mean)` profiles toward leave-gene-out metacell SVD predictions weighted by out-of-fold `R^2`.
+- Zenodo concept DOI (`10.5281/zenodo.25843082`) badge and citation metadata in `README.md`, `CITATION.cff`, and `docs/citation.md`.
 
 ## [0.1.3] - 2026-12-31
 

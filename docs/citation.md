@@ -1,14 +1,17 @@
 # Citation
 
-If you use **scTrueChat** in published work, please cite:
+If you use **scTrueChat** in published work, please cite all versions via the
+[Zenodo DOI](https://doi.org/10.5281/zenodo.25843082) (`10.5281/zenodo.25843082`):
 
 ```bibtex
 @software{li2026sctruechat,
   author = {Li, Zhao},
   title = {scTrueChat: Perturbation-calibrated cell-cell communication via orthogonal row-column normalization},
-  url = {https://github.com/leelieber2025/scTrueChat},
-  version = {0.1.3}
+  doi = {10.5281/zenodo.25843082},
+  url = {https://doi.org/10.5281/zenodo.25843082},
+  version = {0.2.1}
 }
 ```
 
+Pin the package version used in your analysis (for example, `sctruechat==0.2.1`).
 See `CITATION.cff` in the repository root for machine-readable metadata.
