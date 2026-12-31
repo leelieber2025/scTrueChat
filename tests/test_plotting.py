@@ -152,3 +152,15 @@ def test_styles_apply_to_all_plots(ctrl, diff, reset_style, name):
 def test_unknown_style():
     with pytest.raises(ValueError, match="Unknown style"):
         pl.set_style("nope")
+
+
+def test_network_heatmap_weight_and_count(ctrl):
+    fig_w = pl.network_heatmap(ctrl, measure="weight")
+    fig_c = pl.network_heatmap(ctrl, measure="count", annotate=True)
+    assert isinstance(fig_w, plt.Figure)
+    assert isinstance(fig_c, plt.Figure)
+    assert fig_w.axes[0].get_ylabel() == "Sources (Sender)"
+    assert fig_w.axes[0].get_xlabel() == "Targets (Receiver)"
+    plt.close(fig_w)
+    plt.close(fig_c)
+

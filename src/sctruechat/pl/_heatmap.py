@@ -132,6 +132,7 @@ def network_heatmap(
     pathway: str | None = None,
     sources: str | list[str] | None = None,
     targets: str | list[str] | None = None,
+    measure: str = "weight",
     score_col: str = "pathway_score",
     cmap: str | Colormap | None = None,
     annotate: bool = False,
@@ -141,22 +142,62 @@ def network_heatmap(
 ) -> plt.Figure:
     """Sender x receiver communication heatmap (CellChat ``netVisual_heatmap``).
 
-    Top and right bars give total incoming and outgoing strength. Pass ``sources``
-    and/or ``targets`` to zoom into specific sender/receiver clusters.
+    Rows are sender clusters and columns are receiver clusters; top and right
+    bars give total incoming and outgoing strength (or interaction count when
+    ``measure="count"``). Pass ``sources`` and/or ``targets`` to zoom into
+    specific sender/receiver clusters.
     """
-    df = get_table(data, "pathway_res", key)
-    cells = cell_types(df)
-    colors = get_palette(cells, palette)
-    sub = subset(df, pathways=pathway, sources=sources, targets=targets)
-    row_cells = [sources] if isinstance(sources, str) else list(sources) if sources is not None else cells
-    col_cells = [targets] if isinstance(targets, str) else list(targets) if targets is not None else cells
-    mat = edge_matrix(sub, score_col, cells, row_cells=row_cells, col_cells=col_cells)
+    if measure not in {"weight", "count"}:
+        raise ValueError(f"Unknown measure {measure!r}. Choose from 'weight', 'count'.")
+    if measure == "count":
+        df = get_table(data, "lr_res", key)
+        cells = cell_types(df)
+        colors = get_palette(cells, palette)
+        sub = subset(df, pathways=pathway, sources=sources, targets=targets)
+        row_cells = (
+            [sources]
+            if isinstance(sources, str)
+            else list(sources)
+            if sources is not None
+            else cells
+        )
+        col_cells = (
+            [targets]
+            if isinstance(targets, str)
+            else list(targets)
+            if targets is not None
+            else cells
+        )
+        counts = sub.groupby(["source", "target"], observed=True).size().reset_index(name="_count")
+        mat = edge_matrix(counts, "_count", cells, row_cells=row_cells, col_cells=col_cells)
+        cbar_label = "Number of interactions"
+    else:
+        df = get_table(data, "pathway_res", key)
+        cells = cell_types(df)
+        colors = get_palette(cells, palette)
+        sub = subset(df, pathways=pathway, sources=sources, targets=targets)
+        row_cells = (
+            [sources]
+            if isinstance(sources, str)
+            else list(sources)
+            if sources is not None
+            else cells
+        )
+        col_cells = (
+            [targets]
+            if isinstance(targets, str)
+            else list(targets)
+            if targets is not None
+            else cells
+        )
+        mat = edge_matrix(sub, score_col, cells, row_cells=row_cells, col_cells=col_cells)
+        cbar_label = "Communication score"
     return _annotated_heatmap(
         mat,
         cmap=cmap or current_style().heat,
         norm=Normalize(0, float(mat.to_numpy().max()) or 1.0),
         title=f"{pathway or 'Aggregated'} signaling network",
-        cbar_label="Communication score",
+        cbar_label=cbar_label,
         col_colors=colors,
         row_colors=colors,
         top=mat.sum(axis=0).to_numpy(),
