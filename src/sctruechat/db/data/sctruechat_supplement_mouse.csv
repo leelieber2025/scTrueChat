@@ -15,3 +15,6 @@ Dcn_Met,DCN,Dcn,Met,Dcn,Met,ECM-Receptor,,,,,PMID:19451274,scTrueChat_v1
 Dcn_Igf1r,DCN,Dcn,Igf1r,Dcn,Igf1r,ECM-Receptor,,,,,PMID:16002400,scTrueChat_v1
 Nog_Bmpr1a,BMP,Nog,Bmpr1a,Nog,Bmpr1a,Secreted Signaling,,,,,PMID:8752214,scTrueChat_v1
 Nog_Bmpr1b,BMP,Nog,Bmpr1b,Nog,Bmpr1b,Secreted Signaling,,,,,PMID:8752214,scTrueChat_v1
+Il15_Il2rb_Il2rg,IL2,Il15,Il2rb_Il2rg,Il15,Il2rb_Il2rg,Secreted Signaling,,,,,PMID:12445384;trans_presentation,scTrueChat_v1
+Il6_Il6st,IL6,Il6,Il6st,Il6,Il6st,Secreted Signaling,,,,,PMID:22592837;trans_signaling,scTrueChat_v1
+Il11_Il6st,IL6,Il11,Il6st,Il11,Il6st,Secreted Signaling,,,,,PMID:29132145;trans_signaling,scTrueChat_v1

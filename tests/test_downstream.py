@@ -1,0 +1,84 @@
+import importlib.util
+
+import anndata as ad
+import numpy as np
+import pandas as pd
+import pytest
+import scipy.sparse as sp
+
+import sctruechat as stc
+
+
+def test_intermediate_dimers_and_trans_signaling_in_resources():
+    h = stc.db.load_resource("sctruechat_human")
+    m = stc.db.load_resource("sctruechat_mouse")
+    h_names = set(h["interaction_name"])
+    m_names = set(m["interaction_name"])
+
+    for pair in ("IL2_IL2RB_IL2RG", "IL15_IL2RB_IL2RG", "IL6_IL6ST", "IL11_IL6ST"):
+        assert pair in h_names
+    for pair in ("IL2_IL2RB_IL2RG", "Il15_Il2rb_Il2rg", "Il6_Il6st", "Il11_Il6st"):
+        assert pair in m_names
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("decoupler") is None,
+    reason="decoupler not installed",
+)
+def test_compare_conditions_differential_downstream_custom_net():
+    """Receiver with upregulated TNF target genes in B vs A is marked 'supported'."""
+    rng = np.random.default_rng(21)
+    tnf_targets = [f"NFKB_TGT_{i}" for i in range(8)]
+    bg_genes = [f"BG_{i}" for i in range(60)]
+    genes = ["TNF", "TNFRSF1A"] + tnf_targets + bg_genes
+
+    n = 20
+    X_ctrl = rng.exponential(0.2, size=(2 * n, len(genes))).astype(np.float32)
+    X_stim = rng.exponential(0.2, size=(2 * n, len(genes))).astype(np.float32)
+
+    # Sender S upregulates TNF in stim; Receiver R expresses TNFRSF1A and strongly activates TNF targets in stim
+    X_ctrl[:n, 0] = 0.5
+    X_stim[:n, 0] = 3.5
+    X_ctrl[n:, 1] = 2.0
+    X_stim[n:, 1] = 2.5
+    X_stim[n:, 2 : 2 + len(tnf_targets)] += 3.0
+
+    X = sp.csr_matrix(np.vstack([X_ctrl, X_stim]))
+    obs = pd.DataFrame(
+        {
+            "ct": (["S"] * n + ["R"] * n) * 2,
+            "cond": ["ctrl"] * (2 * n) + ["stim"] * (2 * n),
+            "donor": [f"D{(i % 4) + 1}" for i in range(4 * n)],
+        }
+    )
+    adata = ad.AnnData(X=X, obs=obs, var=pd.DataFrame(index=genes))
+
+    net = pd.DataFrame(
+        {
+            "source": ["TNF"] * len(tnf_targets),
+            "target": tnf_targets,
+            "weight": [1.0] * len(tnf_targets),
+        }
+    )
+    res_df = pd.DataFrame({"ligand": ["TNF"], "receptor": ["TNFRSF1A"], "pathway_name": ["TNF"]})
+    diff = stc.tl.compare_conditions(
+        adata,
+        groupby="ct",
+        condition_key="cond",
+        condition_a="ctrl",
+        condition_b="stim",
+        donor_key="donor",
+        resource=res_df,
+        downstream=net,
+        downstream_tmin=5,
+        min_cells=3,
+    )
+    assert "downstream" in diff
+    pw = diff["pathway"]
+    assert {"downstream_score", "downstream_pvalue", "downstream_fdr", "evidence_tier"}.issubset(
+        pw.columns
+    )
+    sr = pw[(pw["source"] == "S") & (pw["target"] == "R") & (pw["pathway_name"] == "TNF")].iloc[0]
+    assert sr["downstream_score"] > 2.0
+    assert sr["downstream_pvalue"] < 0.05
+    assert sr["evidence_tier"] == "supported"

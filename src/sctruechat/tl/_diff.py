@@ -10,6 +10,7 @@ from scipy.stats import false_discovery_control, mannwhitneyu, norm, ttest_rel, 
 
 from ..db import load_cofactors, load_resource
 from ..db._resource import _infer_species
+from ._downstream import compute_differential_downstream
 from ._expression import lr_expression, round_significant
 from ._pathway import aggregate_pathways
 from ._score import _compute_group_stats
@@ -104,6 +105,8 @@ def compare_conditions(
     complex_policy: str = "min",
     use_cofactors: bool = True,
     pathway_method: str | None = "noisy_or",
+    downstream: str | pd.DataFrame | None = None,
+    downstream_tmin: int = 5,
     n_draws: int = 20,
     seed: int = 1337,
 ) -> dict[str, pd.DataFrame]:
@@ -344,4 +347,43 @@ def compare_conditions(
         result["pathway"] = pathway.sort_values(
             "delta_pathway", key=np.abs, ascending=False, ignore_index=True
         )
+
+    if downstream is not None:
+        species_str = _infer_species(resource) or "human"
+        ds_df = compute_differential_downstream(
+            adata,
+            groupby=groupby,
+            condition_key=condition_key,
+            condition_a=condition_a,
+            condition_b=condition_b,
+            downstream=downstream,
+            donor_key=donor_key,
+            layer=layer,
+            use_raw=use_raw,
+            min_cells=min_cells,
+            species=species_str,
+            tmin=downstream_tmin,
+        )
+        result["downstream"] = ds_df
+        ds_cols = [
+            "target", "pathway_name", "downstream_score", "downstream_pvalue", "downstream_fdr",
+        ]
+        if not ds_df.empty:
+            for tbl_key, delta_col in (("lr", "delta_spec"), ("pathway", "delta_pathway")):
+                if tbl_key not in result:
+                    continue
+                tbl = result[tbl_key].merge(
+                    ds_df[ds_cols], on=["target", "pathway_name"], how="left"
+                )
+                has_ds = tbl["downstream_score"].notna()
+                sig_ds = has_ds & (tbl["downstream_pvalue"] < 0.05)
+                same_dir = (tbl[delta_col] * tbl["downstream_score"]) > 0
+                has_up = tbl[delta_col].abs() > 0
+                tbl["evidence_tier"] = np.select(
+                    [~has_ds, sig_ds & same_dir, sig_ds & (~same_dir | ~has_up), has_up],
+                    ["unmapped", "supported", "downstream_only", "receptor_only"],
+                    default="none",
+                )
+                result[tbl_key] = tbl
+
     return result
