@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import anndata as ad
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 from matplotlib.patches import Rectangle
 
@@ -185,3 +186,77 @@ def river_plot(
     ax.axis("off")
     ax.set_title(f"{str(pat_type).capitalize()} communication patterns", fontsize=11, fontweight="bold", pad=10)
     return ax
+
+
+@pub_style
+def pattern_dotplot(
+    patterns: dict | ad.AnnData,
+    *,
+    pattern: str = "outgoing",
+    cutoff: float = 0.05,
+    top_pathways: int = 24,
+    palette: dict[str, str] | list[str] | None = None,
+    key: str = "sctruechat",
+    figsize: tuple[float, float] | None = None,
+) -> plt.Figure:
+    """Dotplot of cell groups and signaling pathways across NMF patterns (CellChat ``netAnalysis_dot``).
+
+    Left panel shows cell-group contributions per pattern; right panel shows pathway
+    contributions per pattern. Dot size reflects contribution strength.
+    """
+    if isinstance(patterns, ad.AnnData):
+        pat_dict = patterns.uns[key][f"patterns_{pattern}"]
+    else:
+        pat_dict = patterns
+
+    cell_df = pat_dict["cell_patterns"].copy()
+    pw_df = pat_dict["pathway_patterns"].copy()
+    pat_type = pat_dict.get("pattern_type", pattern)
+
+    top_pws = (
+        pw_df.groupby("pathway_name")["contribution"].max().nlargest(top_pathways).index.tolist()
+    )
+    pw_df = pw_df[pw_df["pathway_name"].isin(top_pws)].copy()
+
+    pat_names = sorted(set(cell_df["pattern"]) | set(pw_df["pattern"]))
+    pal_p = get_palette(pat_names, palette)
+
+    cell_piv = cell_df.pivot_table(index="cell_type", columns="pattern", values="contribution", fill_value=0.0).reindex(columns=pat_names, fill_value=0.0)
+    pw_piv = pw_df.pivot_table(index="pathway_name", columns="pattern", values="contribution", fill_value=0.0).reindex(columns=pat_names, fill_value=0.0)
+    # Sort rows by dominant pattern
+    cell_piv = cell_piv.loc[sorted(cell_piv.index, key=lambda r: (cell_piv.loc[r].idxmax(), -cell_piv.loc[r].max()))]
+    pw_piv = pw_piv.loc[sorted(pw_piv.index, key=lambda r: (pw_piv.loc[r].idxmax(), -pw_piv.loc[r].max()))]
+
+    n_rows = max(len(cell_piv), len(pw_piv))
+    if figsize is None:
+        figsize = (max(6.8, 1.4 * len(pat_names) + 3.2), max(3.6, 0.24 * n_rows + 1.2))
+    fig, axes = plt.subplots(1, 2, figsize=figsize, layout="constrained")
+
+    for ax, piv, subtitle in (
+        (axes[0], cell_piv, "Cell groups"),
+        (axes[1], pw_piv, "Signaling pathways"),
+    ):
+        for j, pname in enumerate(pat_names):
+            vals = piv[pname].to_numpy(dtype=float)
+            mask = vals >= cutoff
+            if mask.any():
+                y_pos = np.flatnonzero(mask)
+                ax.scatter(
+                    np.full(len(y_pos), j),
+                    y_pos,
+                    s=20 + 180 * vals[mask],
+                    color=pal_p[pname],
+                    edgecolors="white",
+                    linewidths=0.4,
+                    alpha=0.9,
+                )
+        ax.set_xticks(range(len(pat_names)), pat_names, rotation=45, ha="right")
+        ax.set_yticks(range(len(piv)), piv.index)
+        ax.invert_yaxis()
+        ax.set_xlim(-0.6, len(pat_names) - 0.4)
+        ax.grid(color="#E5E7EB", linestyle=":", linewidth=0.5)
+        ax.set_axisbelow(True)
+        ax.set_title(subtitle, fontsize=9.5, fontweight="bold")
+
+    fig.suptitle(f"{str(pat_type).capitalize()} communication patterns", fontsize=10.5, fontweight="bold")
+    return fig

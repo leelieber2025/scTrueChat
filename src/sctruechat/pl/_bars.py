@@ -191,3 +191,52 @@ def multi_info_flow(
     ax.set_title("Multi-condition signaling information flow")
     fig.legend(loc="outside upper center", ncols=min(len(conds), 5), handlelength=1, handleheight=1)
     return fig
+
+
+@pub_style
+def rank_similarity(
+    pathway_diff: pd.DataFrame,
+    *,
+    top_n: int = 20,
+    shared_only: bool = True,
+    color: str | None = None,
+    figsize: tuple[float, float] | None = None,
+    ax: plt.Axes | None = None,
+) -> plt.Axes:
+    """Rank pathways by sender x receiver network topology distance between conditions (CellChat ``rankSimilarity``).
+
+    Computes the cosine distance ``1 - cos(M_a, M_b)`` between each pathway's
+    flattened sender x receiver score matrix in Condition A and Condition B.
+    Higher values indicate stronger structural rewiring.
+    """
+    df = get_table(pathway_diff, "pathway_diff", "")
+    if shared_only and "composition" in df.columns:
+        df = df[df["composition"] == "shared"]
+
+    rows = []
+    for pw, grp in df.groupby("pathway_name", observed=True):
+        a = grp["pathway_score_a"].to_numpy(dtype=float)
+        b = grp["pathway_score_b"].to_numpy(dtype=float)
+        na, nb = float(np.linalg.norm(a)), float(np.linalg.norm(b))
+        if na <= 0 and nb <= 0:
+            continue
+        cos = float(np.dot(a, b) / (na * nb)) if (na > 0 and nb > 0) else 0.0
+        rows.append((pw, max(0.0, 1.0 - cos)))
+    if not rows:
+        raise ValueError("No active pathways available to compute network similarity.")
+
+    res = pd.DataFrame(rows, columns=["pathway_name", "distance"]).nlargest(top_n, "distance")
+    res = res.sort_values("distance", ascending=True)
+
+    if ax is None:
+        _, ax = plt.subplots(
+            figsize=figsize or (4.6, max(2.8, 0.22 * len(res) + 0.9)), layout="constrained"
+        )
+    bar_color = color or current_style().cond[1]
+    ax.barh(np.arange(len(res)), res["distance"], 0.72, color=bar_color)
+    ax.set_yticks(np.arange(len(res)), res["pathway_name"])
+    ax.tick_params(axis="y", length=0)
+    ax.set_xlabel("Pathway network distance (1 − cosine similarity)")
+    ax.set_title("Top topologically rewired pathways")
+    ax.margins(y=0.02)
+    return ax

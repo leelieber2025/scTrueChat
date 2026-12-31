@@ -164,3 +164,18 @@ def test_network_heatmap_weight_and_count(ctrl):
     plt.close(fig_w)
     plt.close(fig_c)
 
+
+def test_circle_count_pattern_dotplot_and_rank_similarity(ctrl, diff):
+    ax_cnt = pl.circle_plot(ctrl, measure="count")
+    assert isinstance(ax_cnt, plt.Axes)
+    plt.close(ax_cnt.figure)
+
+    pats = stc.tl.identify_patterns(ctrl, pattern="outgoing", n_patterns=2)
+    fig_pd = pl.pattern_dotplot(pats)
+    assert isinstance(fig_pd, plt.Figure)
+    plt.close(fig_pd)
+
+    ax_rs = pl.rank_similarity(diff["pathway"])
+    assert isinstance(ax_rs, plt.Axes)
+    plt.close(ax_rs.figure)
+

@@ -41,9 +41,11 @@ polar layout return the `Figure`.
 .. autofunction:: sctruechat.pl.signaling_roles_heatmap
 .. autofunction:: sctruechat.pl.signaling_roles_scatter
 .. autofunction:: sctruechat.pl.river_plot
+.. autofunction:: sctruechat.pl.pattern_dotplot
 .. autofunction:: sctruechat.pl.compare_interactions
 .. autofunction:: sctruechat.pl.info_flow
 .. autofunction:: sctruechat.pl.multi_info_flow
+.. autofunction:: sctruechat.pl.rank_similarity
 .. autofunction:: sctruechat.pl.compare_networks
 .. autofunction:: sctruechat.pl.diff_circle_plot
 .. autofunction:: sctruechat.pl.diff_heatmap

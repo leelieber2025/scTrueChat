@@ -135,6 +135,7 @@ def circle_plot(
     pathway: str | None = None,
     sources: str | list[str] | None = None,
     targets: str | list[str] | None = None,
+    measure: str = "weight",
     score_col: str = "pathway_score",
     top_edges: int | None = 40,
     palette: dict[str, str] | list[str] | None = None,
@@ -145,16 +146,32 @@ def circle_plot(
     """Circular communication network (CellChat ``netVisual_circle``).
 
     Edges take the sender's color, with width proportional to the communication
-    score. Node area is proportional to total outgoing + incoming strength, computed
+    score (``measure="weight"``) or interaction count (``measure="count"``).
+    Node area is proportional to total outgoing + incoming strength, computed
     on all edges. ``top_edges`` limits the drawn edges (``None`` draws all).
     Pass ``sources`` and/or ``targets`` to show only edges from/to specific clusters.
     """
-    df = get_table(data, "pathway_res", key)
-    cells = cell_types(df)
-    colors = get_palette(cells, palette)
-    df = subset(df, pathways=pathway, sources=sources, targets=targets)
-    mat = edge_matrix(df, score_col, cells)
-    edges = edge_table(df, score_col, top_edges)
+    if measure not in {"weight", "count"}:
+        raise ValueError(f"Unknown measure {measure!r}. Choose from 'weight', 'count'.")
+    if measure == "count":
+        raw = get_table(data, "lr_res", key)
+        cells = cell_types(raw)
+        colors = get_palette(cells, palette)
+        sub = subset(raw, pathways=pathway, sources=sources, targets=targets)
+        df = sub.groupby(["source", "target"], observed=True).size().reset_index(name="_count")
+        col = "_count"
+        title = f"{pathway or 'Aggregated'} interaction count"
+        legend_title = "Count"
+    else:
+        raw = get_table(data, "pathway_res", key)
+        cells = cell_types(raw)
+        colors = get_palette(cells, palette)
+        df = subset(raw, pathways=pathway, sources=sources, targets=targets)
+        col = score_col
+        title = f"{pathway or 'Aggregated'} signaling network"
+        legend_title = "Strength"
+    mat = edge_matrix(df, col, cells)
+    edges = edge_table(df, col, top_edges)
     if ax is None:
         _, ax = plt.subplots(figsize=figsize)
     _draw_circle(
@@ -164,8 +181,8 @@ def circle_plot(
         mat.sum(axis=1) + mat.sum(axis=0),
         colors,
         [colors[s] for s in edges["source"]],
-        f"{pathway or 'Aggregated'} signaling network",
-        "Strength",
+        title,
+        legend_title,
     )
     return ax
 
