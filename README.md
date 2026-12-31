@@ -5,110 +5,62 @@
 [![CI](https://github.com/leelieber2025/scTrueChat/actions/workflows/tests.yml/badge.svg)](https://github.com/leelieber2025/scTrueChat/actions/workflows/tests.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-**scTrueChat** is a pure-Python package for cell-cell communication (CCC)
-analysis in single-cell and spatial transcriptomics:
+Pure-Python cell-cell communication (CCC) analysis for single-cell and spatial
+transcriptomics.
 
-1. **Ligand-receptor scoring (`stc.tl.communicate`)**: scores pairs with
-   square-root-stabilized, soft-complex NATMI specificity (`natmi_spec`,
-   default) at `expr_prop=0.0` without upper-tail trimming, preserving sparse
-   cytokine receptors and retaining signal when one subunit of a complex drops
-   out. CellChatDB v2 cofactors (with decoy receptors modeled as inhibitors)
-   and cell-count-invariant column diagnostics (`scseq_cdf`) are included.
-2. **Pathways, signaling roles, and patterns (`stc.tl.aggregate_pathways`, `signaling_roles`, `identify_patterns`)**:
-   uses bundled human and mouse resources (`sctruechat_human` and
-   `sctruechat_mouse`: CellChatDB v2 with curated additions) for `noisy_or` or
-   `sum` pathway pooling, network centrality roles, and NMF signaling patterns.
-3. **Differential and multi-condition analysis (`stc.tl.compare_conditions`, `compare_multi_conditions`)**:
-   scores conditions on a shared pooled reference with equal cell counts per
-   cell type, optional donor-level pseudobulk FDR (`donor_key`), and optional
-   receiver downstream activity (`downstream="progeny"` or `"cytosig"` via
-   `decoupler`).
-4. **Spatial proximity and two-hop cascades (`spatial_key`, `stc.tl.infer_cascades`)**:
-   weights communication by $O(N \log N)$ `cKDTree` proximity (2D or 3D, with
-   `sample_key` for multi-section data), maps local interaction hotspots,
-   infers two-hop paracrine cascades, and provides CellChat-style plots
-   (`stc.pl`).
+- **Ligand-receptor scoring (`stc.tl.communicate`)**: square-root-stabilized,
+  soft-complex NATMI specificity at `expr_prop=0.0` with CellChatDB v2
+  cofactors.
+- **Pathways, roles, and patterns**: `noisy_or` / `sum` pathway pooling,
+  network centrality roles, and NMF signaling patterns.
+- **Differential and multi-condition analysis**: pooled-reference scoring at
+  equal cell counts, donor-level pseudobulk FDR, and optional `decoupler`
+  downstream activity.
+- **Spatial and two-hop cascades**: 2D/3D `cKDTree` proximity weighting,
+  local hotspots, two-hop paracrine cascades, and CellChat-style plots
+  (`stc.pl`).
 
-Docs: [Read the Docs](https://sctruechat.readthedocs.io/en/latest/).
-
-## Requirements
-
-- Python 3.10+ (tested on 3.10–3.12)
-- An `AnnData` object with log-normalized expression in `.X` (or a `layer`) and
-  cell-type labels in `adata.obs[groupby]`
-- Optional: 2D or 3D spatial coordinates in `adata.obsm["spatial"]`
+Full documentation: **[sctruechat.readthedocs.io](https://sctruechat.readthedocs.io/en/latest/)**.
 
 ## Install
 
+Requires Python 3.10+ and log-normalized expression in `adata.X` (or a `layer`).
+
 ```bash
 pip install "git+https://github.com/leelieber2025/scTrueChat.git"
-# Optional extras: [plot] (pycirclize chord diagrams), [downstream] (decoupler)
+# Optional extras: [plot] (chord diagrams), [downstream] (decoupler)
 ```
 
-Details: [installation guide](https://sctruechat.readthedocs.io/en/latest/installation.html).
-
-## First run
+## Quickstart
 
 ```python
 import sctruechat as stc
 
-# Single-condition CCC with pathway and signaling-role summaries
+# Single condition (+ optional spatial_key="spatial", sample_key="section")
 lr = stc.tl.communicate(adata, groupby="cell_type", resource="sctruechat_human")
-pw = adata.uns["sctruechat"]["pathway_res"]
-roles = adata.uns["sctruechat"]["signaling_roles"]
-
 stc.pl.circle_plot(adata, pathway="TNF")
-stc.pl.dotplot(adata, top_n=20)
-```
 
-Two-condition comparison with a pooled reference, donor-level pseudobulk FDR,
-and optional receiver downstream activity:
-
-```python
+# Two conditions (+ optional donor_key="donor", downstream="progeny")
 diff = stc.tl.compare_conditions(
-    adata,
-    groupby="cell_type",
-    condition_key="condition",
-    condition_a="control",
-    condition_b="treated",
-    donor_key="donor",
-    downstream="progeny",  # optional; requires sctruechat[downstream]
+    adata, groupby="cell_type", condition_key="condition",
+    condition_a="control", condition_b="treated",
 )
 stc.pl.info_flow(diff["pathway"])
 ```
 
-Spatial transcriptomics (2D or 3D coordinates in `adata.obsm["spatial"]`):
+## Documentation
 
-```python
-stc.tl.communicate(adata, groupby="cell_type", spatial_key="spatial", sample_key="section")
-stc.pl.spatial_signal(adata, "CXCL12_CXCR4", groupby="cell_type")
-```
-
-Two-hop paracrine cascades:
-
-```python
-cascades = stc.tl.infer_cascades(adata, diff_lr=diff["lr"])  # or relay_prior="human"
-stc.pl.cascade_sankey(cascades, top_n=15)
-```
-
-## Status
-
-**0.1.3.** Import as `import sctruechat as stc` and use `stc.db`, `stc.tl`, and
-`stc.pl`. See the
-[API reference](https://sctruechat.readthedocs.io/en/latest/api/index.html).
-
-## Next steps
-
-1. [Installation](https://sctruechat.readthedocs.io/en/latest/installation.html)
-2. [Quickstart](https://sctruechat.readthedocs.io/en/latest/quickstart.html)
-3. [Tutorials](https://sctruechat.readthedocs.io/en/latest/tutorials/01_single_dataset.html)
-4. [FAQ](https://sctruechat.readthedocs.io/en/latest/faq.html) if something looks unexpected
+- [Installation](https://sctruechat.readthedocs.io/en/latest/installation.html)
+- [Quickstart](https://sctruechat.readthedocs.io/en/latest/quickstart.html)
+- [Tutorials](https://sctruechat.readthedocs.io/en/latest/tutorials/01_single_dataset.html)
+- [User Guide (Method, Parameters, Outputs)](https://sctruechat.readthedocs.io/en/latest/user_guide/index.html)
+- [API Reference](https://sctruechat.readthedocs.io/en/latest/api/index.html)
+- [FAQ](https://sctruechat.readthedocs.io/en/latest/faq.html)
 
 ## License
 
-Software: [Apache License 2.0](LICENSE).
+[Apache License 2.0](LICENSE)
 
 ## Author
 
-**Zhao Li (李钊)**  
-Email: [leelieber@gmail.com](mailto:leelieber@gmail.com)
+**Zhao Li (李钊)** · [leelieber@gmail.com](mailto:leelieber@gmail.com)
