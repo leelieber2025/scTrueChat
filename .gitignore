@@ -12,6 +12,7 @@ htmlcov/
 .venv/
 venv/
 docs/_build/
+docs/api/generated/
 .ipynb_checkpoints/
 *.h5ad
 *.mtx

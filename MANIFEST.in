@@ -16,6 +16,7 @@ recursive-include src/sctruechat/db/data *.csv
 graft tests
 graft docs
 prune docs/_build
+prune docs/api/generated
 # Executed tutorial notebooks are large; keep markdown docs in the sdist.
 recursive-exclude docs *.ipynb
 

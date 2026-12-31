@@ -23,7 +23,7 @@ analysis in single-cell and spatial transcriptomics.
   inference, and CellChat-style plots (`stc.pl`).
 
 ```{toctree}
-:maxdepth: 2
+:maxdepth: 3
 :hidden:
 
 installation
