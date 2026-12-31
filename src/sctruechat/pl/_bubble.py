@@ -72,7 +72,12 @@ def _bubble(
     ax.set_ylim(n_y - 0.5, -0.5)
     ax.vlines(np.arange(0.5, n_x - 1), -0.5, n_y - 0.5, color="#EBEBEB", lw=0.4, zorder=0)
     ax.hlines(np.arange(0.5, n_y - 1), -0.5, n_x - 0.5, color="#EBEBEB", lw=0.4, zorder=0)
-    sig = df["pvalue"].to_numpy() < 0.05 if "pvalue" in df else np.zeros(len(df), dtype=bool)
+    if "fdr" in df:
+        sig = df["fdr"].to_numpy() < 0.05
+    elif "pvalue" in df:
+        sig = df["pvalue"].to_numpy() < 0.05
+    else:
+        sig = np.zeros(len(df), dtype=bool)
     vmax = max(float(np.percentile(df["natmi_spec"], 98)), 1e-4)
     sc = ax.scatter(
         df["x"],

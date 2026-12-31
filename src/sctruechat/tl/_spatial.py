@@ -8,7 +8,7 @@ from scipy.spatial import cKDTree
 
 from ..db import load_cofactors, load_resource
 from ..db._resource import _infer_species
-from ._expression import aggregate_complex, cofactor_factor
+from ._expression import aggregate_complex, cofactor_factor, resolve_expression_matrix
 
 
 def sample_labels(adata: ad.AnnData, sample_key: str | None) -> np.ndarray:
@@ -131,10 +131,21 @@ def spatial_proximity_matrix(
     raw_sum = (M.T @ (K_norm @ M)).toarray()
     cond_prob = raw_sum / np.maximum(ct_counts[:, None], 1.0)
 
-    # Expected under random mixing within each section, averaged over the cells of type s
-    per_section = pd.crosstab(samples, codes).reindex(columns=range(n_ct), fill_value=0).to_numpy()
-    fractions = per_section / per_section.sum(axis=1, keepdims=True)
-    expected = per_section.T @ fractions / np.maximum(ct_counts[:, None], 1.0)
+    # Expected under random mixing within each section, averaged over the cells of type s.
+    # Without self-loops, a cell of type s picks among the remaining (N_sec - 1) cells,
+    # of which (n_s - 1) share its own type.
+    per_section = pd.crosstab(samples, codes).reindex(columns=range(n_ct), fill_value=0).to_numpy(dtype=np.float64)
+    sec_totals = per_section.sum(axis=1, keepdims=True)
+    if include_self:
+        fractions = per_section / np.maximum(sec_totals, 1.0)
+        expected = per_section.T @ fractions / np.maximum(ct_counts[:, None], 1.0)
+    else:
+        denom = np.maximum(sec_totals - 1.0, 1.0)
+        fractions = per_section / denom
+        expected = per_section.T @ fractions / np.maximum(ct_counts[:, None], 1.0)
+        # Diagonal adjustment: replace n_s / (N - 1) with (n_s - 1) / (N - 1)
+        diag_num = (per_section * np.maximum(per_section - 1.0, 0.0) / denom).sum(axis=0)
+        np.fill_diagonal(expected, diag_num / np.maximum(ct_counts, 1.0))
     enrichment = np.where(expected > 0, cond_prob / np.maximum(expected, 1e-12), 0.0)
     return enrichment / (1.0 + enrichment)
 
@@ -148,6 +159,8 @@ def spatial_local_scores(
     resource: str | pd.DataFrame = "sctruechat_human",
     layer: str | None = None,
     use_raw: bool = False,
+    input: str = "auto",
+    species: str | None = None,
     radius: float | None = None,
     include_self: bool = False,
     complex_policy: str = "min",
@@ -174,25 +187,17 @@ def spatial_local_scores(
         raise ValueError(f"Interaction {interaction!r} not found in resource {resource!r}.")
     row = match.iloc[0]
 
-    if layer is not None:
-        X = adata.layers[layer]
-        var_names = adata.var_names
-    elif use_raw:
-        if adata.raw is None:
-            raise ValueError("use_raw=True requested, but adata.raw is None.")
-        X = adata.raw.X
-        var_names = adata.raw.var_names
-    else:
-        X = adata.X
-        var_names = adata.var_names
+    X, var_names, _ = resolve_expression_matrix(
+        adata, layer=layer, use_raw=use_raw, input=input
+    )
 
     gene_to_idx = {g: i for i, g in enumerate(var_names)}
     for g in (*row["ligand_subunits"], *row["receptor_subunits"]):
         if g not in gene_to_idx:
             raise KeyError(f"Subunit gene {g!r} for {interaction!r} not found in adata.var_names.")
 
-    species = _infer_species(resource)
-    cofactors = load_cofactors(species) if (use_cofactors and species is not None) else {}
+    eff_species = species or _infer_species(resource) or res_df.attrs.get("species")
+    cofactors = load_cofactors(eff_species) if (use_cofactors and eff_species is not None) else {}
 
     def _expression(subunits: tuple[str, ...], positive: str, negative: str) -> np.ndarray:
         groups = [cofactors.get(positive, ()), cofactors.get(negative, ())]

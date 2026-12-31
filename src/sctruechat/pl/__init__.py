@@ -20,7 +20,7 @@ from ._spatial_plot import (
     spatial_network,
     spatial_signal,
 )
-from ._style import set_style
+from ._style import save_fig, set_style
 
 __all__ = [
     "cascade_sankey",
@@ -43,6 +43,7 @@ __all__ = [
     "rank_similarity",
     "rewiring_scatter",
     "river_plot",
+    "save_fig",
     "set_style",
     "signaling_changes_scatter",
     "signaling_roles_heatmap",

@@ -92,7 +92,9 @@ def test_sparse_explicit_zeros_not_counted():
         var=pd.DataFrame(index=genes),
     )
     res_df = pd.DataFrame({"ligand": ["TNF"], "receptor": ["TNFRSF1A"], "pathway_name": ["TNF"]})
-    lr = stc.tl.communicate(adata, groupby="ct", resource=res_df, pathway_method=None)
+    lr = stc.tl.communicate(
+        adata, groupby="ct", resource=res_df, min_expr_cells=1, pathway_method=None
+    )
     row = lr[(lr["source"] == "A") & (lr["target"] == "B")].iloc[0]
     assert np.isclose(row["ligand_prop"], 0.2)  # 1/5, NOT 5/5!
 
@@ -298,11 +300,13 @@ def test_compare_multi_conditions_below_min_cells_excluded_from_normalization():
 
     out1 = stc.tl.compare_multi_conditions(
         ad.AnnData(X=sp.csr_matrix(X1), obs=obs.copy(), var=pd.DataFrame(index=genes)),
-        groupby="ct", condition_key="cond", conditions=["A", "B"], resource=res_df, min_cells=5,
+        groupby="ct", condition_key="cond", conditions=["A", "B"], resource=res_df,
+        min_cells=5, input="lognorm",
     )["lr"]
     out2 = stc.tl.compare_multi_conditions(
         ad.AnnData(X=sp.csr_matrix(X2), obs=obs.copy(), var=pd.DataFrame(index=genes)),
-        groupby="ct", condition_key="cond", conditions=["A", "B"], resource=res_df, min_cells=5,
+        groupby="ct", condition_key="cond", conditions=["A", "B"], resource=res_df,
+        min_cells=5, input="lognorm",
     )["lr"]
 
     st1 = out1[(out1["condition"] == "A") & (out1["source"] == "S") & (out1["target"] == "T")].iloc[0]
@@ -353,7 +357,9 @@ def test_v3b_rescues_single_subunit_dropout_and_zeros_all_absent():
     adata = ad.AnnData(X=sp.csr_matrix(X), obs=obs, var=pd.DataFrame(index=genes))
     res_df = pd.DataFrame({"ligand": ["L1"], "receptor": ["R1_R2"], "pathway_name": ["P1"]})
 
-    lr = stc.tl.communicate(adata, groupby="ct", resource=res_df, pathway_method=None)
+    lr = stc.tl.communicate(
+        adata, groupby="ct", resource=res_df, min_expr_cells=1, pathway_method=None
+    )
     from_sender = lr[lr["source"] == "Sender"].set_index("target")
     assert "Both" in from_sender.index
     assert "Partial" in from_sender.index
@@ -428,5 +434,43 @@ def test_input_normalization_detection_and_warnings():
     ad_sub.raw = ad_full
     with pytest.warns(UserWarning, match="fewer genes|adata.raw"):
         stc.tl.communicate(ad_sub, "ct", resource=res_df, pathway_method=None)
+
+
+def test_invariance_counts_vs_lognorm_and_resource_roundtrip_and_noise_ranking():
+    """Core invariances: raw counts == lognorm, load_resource round-trip, real signal beats 1-cell noise."""
+    res = stc.db.load_resource("sctruechat_human")
+    res_rt = stc.db.load_resource(res)
+    assert len(res_rt) == len(res)
+    assert res_rt.attrs.get("species") == "human"
+    assert (res_rt["ligand_subunits"] == res["ligand_subunits"]).all()
+    assert (res_rt["receptor_subunits"] == res["receptor_subunits"]).all()
+
+    # Raw counts vs pre-lognorm produce identical natmi_spec
+    rng = np.random.default_rng(11)
+    genes = ["TNF", "TNFRSF1A", "TGFB1", "TGFBR1", "TGFBR2"] + [f"BG{i}" for i in range(40)]
+    X_cnt = rng.poisson(0.5, size=(120, len(genes))).astype(np.float32)
+    X_cnt[:40, 0] = rng.poisson(8.0, size=40)
+    X_cnt[40:80, 1] = rng.poisson(8.0, size=40)
+    X_cnt[:, 3] = 0.0  # TGFBR1 completely unexpressed everywhere -> must score 0!
+    X_cnt[40:80, 4] = 5.0
+    obs = pd.DataFrame({"ct": ["T0"] * 40 + ["T1"] * 40 + ["T2"] * 40})
+    ad_cnt = ad.AnnData(sp.csr_matrix(X_cnt), obs=obs.copy(), var=pd.DataFrame(index=genes))
+    X_ln = np.log1p(X_cnt / np.maximum(X_cnt.sum(axis=1, keepdims=True), 1.0) * 1e4)
+    ad_ln = ad.AnnData(sp.csr_matrix(X_ln), obs=obs.copy(), var=pd.DataFrame(index=genes))
+
+    lr_cnt = stc.tl.communicate(ad_cnt, "ct", resource="sctruechat_human", input="counts", pathway_method=None)
+    lr_ln = stc.tl.communicate(ad_ln, "ct", resource="sctruechat_human", input="lognorm", pathway_method=None)
+    key = ["source", "target", "interaction_name"]
+    np.testing.assert_allclose(
+        lr_cnt.sort_values(key)["natmi_spec"],
+        lr_ln.sort_values(key)["natmi_spec"],
+        atol=1e-10,
+    )
+    # All-zero required subunit TGFBR1 must be strictly excluded
+    assert "TGFB1_TGFBR1_TGFBR2" not in set(lr_ln["interaction_name"])
+    # Real TNF->TNFRSF1A signal ranks #1
+    top = lr_ln.iloc[0]
+    assert (top["interaction_name"], top["source"], top["target"]) == ("TNF_TNFRSF1A", "T0", "T1")
+
 
 

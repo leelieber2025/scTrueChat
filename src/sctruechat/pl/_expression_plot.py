@@ -10,6 +10,7 @@ from matplotlib.patches import Rectangle
 
 from ..db import load_cofactors, load_resource
 from ..db._resource import _infer_species
+from ..tl._expression import resolve_expression_matrix
 from ._style import INK, pub_style
 
 
@@ -24,6 +25,7 @@ def gene_expression(
     include_cofactors: bool = False,
     layer: str | None = None,
     use_raw: bool = False,
+    input: str = "auto",
     cmap: str = "YlOrRd",
     figsize: tuple[float, float] | None = None,
 ) -> plt.Figure:
@@ -44,14 +46,9 @@ def gene_expression(
     if sub_res.empty:
         raise ValueError(f"Pathway {pathway!r} not found in resource {resource!r}.")
 
-    if layer is not None:
-        X, var_names = adata.layers[layer], adata.var_names
-    elif use_raw:
-        if adata.raw is None:
-            raise ValueError("use_raw=True requested, but adata.raw is None.")
-        X, var_names = adata.raw.X, adata.raw.var_names
-    else:
-        X, var_names = adata.X, adata.var_names
+    X, var_names, _ = resolve_expression_matrix(
+        adata, layer=layer, use_raw=use_raw, input=input
+    )
     gene_set = set(var_names)
 
     lig_genes = sorted({g for tup in sub_res["ligand_subunits"] for g in tup if g in gene_set})
@@ -88,9 +85,13 @@ def gene_expression(
     if is_sparse and not sp.isspmatrix_csr(X_sub):
         X_sub = X_sub.tocsr()
 
-    ct_labels = adata.obs[groupby].astype(str).to_numpy()
+    gb_s = adata.obs[groupby]
+    valid_gb = gb_s.notna().to_numpy()
+    if not valid_gb.all():
+        X_sub = X_sub[valid_gb]
+    ct_labels = gb_s.astype(str).to_numpy()[valid_gb]
     if condition_key is not None:
-        cond_labels = adata.obs[condition_key].astype(str).to_numpy()
+        cond_labels = adata.obs[condition_key].astype(str).to_numpy()[valid_gb]
         groups = [f"{ct} ({co})" for ct, co in zip(ct_labels, cond_labels)]
         unique_groups = sorted(set(groups))
     else:

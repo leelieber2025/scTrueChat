@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import numbers
+import warnings
 
 import anndata as ad
 import numpy as np
@@ -137,9 +139,12 @@ def communicate(
     *,
     layer: str | None = None,
     use_raw: bool = False,
+    input: str = "auto",
+    species: str | None = None,
     annotation: str | list[str] | None = None,
     groupby_pairs: pd.DataFrame | None = None,
     expr_prop: float = 0.0,
+    min_expr_cells: int = 5,
     min_cells: int = 5,
     complex_policy: str = "min",
     use_cofactors: bool = True,
@@ -258,13 +263,24 @@ def communicate(
         raise ValueError(f"Unknown rank_scope {rank_scope!r}. Choose from 'interaction', 'global'.")
 
     res_df = load_resource(resource, annotation=annotation)
-    species = _infer_species(resource)
-    cofactors = load_cofactors(species) if (use_cofactors and species is not None) else {}
+    eff_species = species or _infer_species(resource) or res_df.attrs.get("species")
+    cofactors = load_cofactors(eff_species) if (use_cofactors and eff_species is not None) else {}
 
-    X, var_names, input_norm = resolve_expression_matrix(adata, layer=layer, use_raw=use_raw)
+    X, var_names, input_norm = resolve_expression_matrix(
+        adata, layer=layer, use_raw=use_raw, input=input
+    )
 
-    labels = adata.obs[groupby].astype(str).to_numpy()
-    counts = pd.Series(labels).value_counts()
+    gb_series = adata.obs[groupby]
+    valid_obs = gb_series.notna().to_numpy()
+    if not valid_obs.all():
+        n_na = int((~valid_obs).sum())
+        warnings.warn(
+            f"Ignoring {n_na} cells with missing (NaN) labels in adata.obs[{groupby!r}].",
+            UserWarning,
+            stacklevel=2,
+        )
+    labels = np.where(valid_obs, gb_series.astype(str).to_numpy(), "")
+    counts = pd.Series(labels[valid_obs]).value_counts()
     cell_types = sorted(counts[counts >= min_cells].index.tolist())
     if len(cell_types) < 2:
         raise ValueError(
@@ -291,7 +307,7 @@ def communicate(
         samples = sample_labels(adata, sample_key)
         if spatial_range == "auto":
             c_range, s_range = auto_spatial_ranges(coords, samples)
-        elif isinstance(spatial_range, (int, float)):
+        elif isinstance(spatial_range, numbers.Real):
             c_range = float(spatial_range)
             s_range = float(spatial_range)
         elif isinstance(spatial_range, (tuple, list)) and len(spatial_range) == 2:
@@ -308,7 +324,7 @@ def communicate(
         )
 
     gene_to_idx = {g: i for i, g in enumerate(var_names)}
-    gene_means, gene_props, ct_bg_mean, ct_bg_std, _ = _compute_group_stats(
+    gene_means, gene_props, ct_bg_mean, ct_bg_std, ct_n_cells = _compute_group_stats(
         X, labels, cell_types
     )
     pearson_mat = _pearson_residuals_matrix(gene_means) if effective_bg == "pearson" else None
@@ -348,8 +364,11 @@ def communicate(
     if groupby_pairs is not None:
         if not {"source", "target"}.issubset(groupby_pairs.columns):
             raise ValueError("groupby_pairs must contain 'source' and 'target' columns.")
-        pair_df = groupby_pairs[
-            groupby_pairs["source"].isin(ct_to_idx) & groupby_pairs["target"].isin(ct_to_idx)
+        pair_df = groupby_pairs.copy()
+        pair_df["source"] = pair_df["source"].astype(str)
+        pair_df["target"] = pair_df["target"].astype(str)
+        pair_df = pair_df[
+            pair_df["source"].isin(ct_to_idx) & pair_df["target"].isin(ct_to_idx)
         ].drop_duplicates(subset=["source", "target"])
         src_idx = pair_df["source"].map(ct_to_idx).to_numpy(dtype=np.int64)
         tgt_idx = pair_df["target"].map(ct_to_idx).to_numpy(dtype=np.int64)
@@ -379,6 +398,15 @@ def communicate(
             r_cf = 1.0
         l_prop = gene_props[:, l_ids].min(axis=1)
         r_prop = gene_props[:, r_ids].min(axis=1)
+        # Require every subunit to be detected in >= min_expr_cells cells globally (eliminates
+        # single-cell noise spikes), and each side to have >= min_expr_cells expressing cells
+        # in the source/target cell type (preserving single-subunit dropout rescue in V3b).
+        l_glob_n = np.rint((gene_props[:, l_ids] * ct_n_cells[:, None]).sum(axis=0))
+        r_glob_n = np.rint((gene_props[:, r_ids] * ct_n_cells[:, None]).sum(axis=0))
+        if (l_glob_n < min_expr_cells).any() or (r_glob_n < min_expr_cells).any():
+            continue
+        l_n_expr = np.rint(gene_props[:, l_ids].max(axis=1) * ct_n_cells)
+        r_n_expr = np.rint(gene_props[:, r_ids].max(axis=1) * ct_n_cells)
 
         # V3b row specificity: per-subunit sqrt-NATMI -> soft gmean -> cofactor -> row-norm
         l_spec = v3b_side_score(spec_means, l_ids, l_cf)
@@ -388,7 +416,12 @@ def communicate(
         l_cdf = np.where(l_mean > 0, norm.cdf(l_mean, loc=ct_bg_mean, scale=ct_bg_std), 0.0)
         r_cdf = np.where(r_mean > 0, norm.cdf(r_mean, loc=ct_bg_mean, scale=ct_bg_std), 0.0)
 
-        pass_mask = (l_prop[src_idx] >= expr_prop) & (r_prop[tgt_idx] >= expr_prop)
+        pass_mask = (
+            (l_prop[src_idx] >= expr_prop)
+            & (r_prop[tgt_idx] >= expr_prop)
+            & (l_n_expr[src_idx] >= min_expr_cells)
+            & (r_n_expr[tgt_idx] >= min_expr_cells)
+        )
         if expr_prop == 0.0:
             pass_mask &= (l_spec[src_idx] > 0) & (r_spec[tgt_idx] > 0)
         if not np.any(pass_mask):
@@ -507,7 +540,9 @@ def communicate(
             "lr_res": out,
             "params": {
                 "groupby": groupby,
+                "species": eff_species,
                 "expr_prop": expr_prop,
+                "min_expr_cells": min_expr_cells,
                 "complex_policy": complex_policy,
                 "use_cofactors": use_cofactors,
                 "denoise": denoise,

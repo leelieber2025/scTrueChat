@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 import scipy.sparse as sp
 from scipy.sparse.linalg import svds
+
+logger = logging.getLogger(__name__)
 
 
 def denoise_lr_means(
@@ -26,10 +30,18 @@ def denoise_lr_means(
 
     Returns a copy of ``gene_means`` with ``target_idx`` columns replaced by ``denoised_sq**2``
     so downstream ``v3b_side_score`` receives the denoised ``sqrt(mean)`` directly. Falls back
-    to unmodified ``gene_means`` when the dataset has too few shards or background genes.
+    to unmodified ``gene_means`` and logs a warning when the dataset has too few shards,
+    background genes, or SVD components.
     """
-    if not target_idx or len(cell_types) < 2:
+
+    def unchanged(reason: str) -> np.ndarray:
+        logger.warning("denoise=True left ligand/receptor means unchanged: %s", reason)
         return gene_means
+
+    if not target_idx:
+        return unchanged("no ligand or receptor genes were measured")
+    if len(cell_types) < 2:
+        return unchanged("fewer than 2 cell types")
 
     is_sparse = sp.issparse(X)
     if is_sparse and not sp.isspmatrix_csr(X):
@@ -53,7 +65,7 @@ def denoise_lr_means(
             shard_folds.append(k % 2)
 
     if len(shard_rows) < 6:
-        return gene_means
+        return unchanged(f"only {len(shard_rows)} metacell shards; need at least 6")
 
     M = np.vstack(shard_rows)
     folds = np.asarray(shard_folds)
@@ -66,7 +78,9 @@ def denoise_lr_means(
         dtype=np.int64,
     )
     if len(feat_idx) < 20:
-        return gene_means
+        return unchanged(
+            f"only {len(feat_idx)} variable background genes; need at least 20"
+        )
     if len(feat_idx) > 4000:
         feat_idx = feat_idx[np.argsort(g_std[feat_idx])[-4000:]]
 
@@ -77,7 +91,7 @@ def denoise_lr_means(
 
     k_svd = min(n_comp, min(Z_sh.shape) - 2)
     if k_svd < 2:
-        return gene_means
+        return unchanged("fewer than 2 SVD components could be fit")
     _, s, vt = svds(Z_sh, k=k_svd)
     vt = vt[np.argsort(s)[::-1]]
     P_sh = Z_sh @ vt.T

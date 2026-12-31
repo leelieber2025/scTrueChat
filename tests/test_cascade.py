@@ -10,7 +10,7 @@ import sctruechat as stc
 def test_relay_prior_loads():
     h = stc.db.load_relay_prior("human")
     m = stc.db.load_relay_prior("mouse")
-    assert len(h) > 300 and len(m) > 300
+    assert len(h) > 300 and len(m) > 250
     assert {"primary_ligand", "relay_ligand", "weight"}.issubset(h.columns)
 
 

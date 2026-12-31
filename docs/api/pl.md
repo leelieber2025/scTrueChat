@@ -10,6 +10,7 @@ panels, margins, or a polar layout return the `Figure`.
    :toctree: generated
 
    set_style
+   save_fig
    circle_plot
    hierarchy_plot
    chord_plot

@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import warnings
+
 import anndata as ad
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
-from scipy.stats import false_discovery_control
+from scipy.stats import false_discovery_control, mannwhitneyu, ttest_rel, wilcoxon
+
+from ._expression import resolve_expression_matrix
 
 # Curated mapping from PROGENy (14 pathways) to CellChatDB pathway_name(s)
 PROGENY_TO_PATHWAYS: dict[str, tuple[str, ...]] = {
@@ -94,7 +98,21 @@ def _load_downstream_net(downstream: str | pd.DataFrame, species: str = "human")
         net = dc.op.progeny(organism=species, top=500)
         return net[["source", "target", "weight"]].copy(), PROGENY_TO_PATHWAYS
     if name == "cytosig":
-        net = dc.op.resource("CytoSig")
+        net = dc.op.resource("CytoSig", organism=species)
+        col_map = {}
+        if "source" not in net.columns:
+            for cand in ("cytokine_genesymbol", "cytokine"):
+                if cand in net.columns:
+                    col_map[cand] = "source"
+                    break
+        if "target" not in net.columns:
+            for cand in ("genesymbol", "target_genesymbol"):
+                if cand in net.columns:
+                    col_map[cand] = "target"
+                    break
+        if "weight" not in net.columns and "score" in net.columns:
+            col_map["score"] = "weight"
+        net = net.rename(columns=col_map)
         if "weight" not in net.columns:
             net["weight"] = 1.0
         return net[["source", "target", "weight"]].copy(), CYTOSIG_TO_PATHWAYS
@@ -114,6 +132,7 @@ def compute_differential_downstream(
     donor_key: str | None = None,
     layer: str | None = None,
     use_raw: bool = False,
+    input: str = "auto",
     min_cells: int = 5,
     species: str = "human",
     tmin: int = 5,
@@ -138,25 +157,22 @@ def compute_differential_downstream(
             "differential downstream activity analysis."
         ) from exc
 
-    if layer is not None:
-        X, var_names = adata.layers[layer], adata.var_names
-    elif use_raw:
-        if adata.raw is None:
-            raise ValueError("use_raw=True requested, but adata.raw is None.")
-        X, var_names = adata.raw.X, adata.raw.var_names
-    else:
-        X, var_names = adata.X, adata.var_names
+    X, var_names, _ = resolve_expression_matrix(
+        adata, layer=layer, use_raw=use_raw, input=input
+    )
     X = sp.csr_matrix(X) if not sp.isspmatrix_csr(X) else X
 
     cond = adata.obs[condition_key].astype(str).to_numpy()
-    labels = adata.obs[groupby].astype(str).to_numpy()
-    m_a = cond == str(condition_a)
-    m_b = cond == str(condition_b)
+    gb_s = adata.obs[groupby]
+    valid_gb = gb_s.notna().to_numpy()
+    labels = np.where(valid_gb, gb_s.astype(str).to_numpy(), "")
+    m_a = (cond == str(condition_a)) & valid_gb
+    m_b = (cond == str(condition_b)) & valid_gb
 
     shared_cts = sorted(
         {
             ct
-            for ct in np.unique(labels)
+            for ct in np.unique(labels[valid_gb])
             if (m_a & (labels == ct)).sum() >= min_cells and (m_b & (labels == ct)).sum() >= min_cells
         }
     )
@@ -165,49 +181,100 @@ def compute_differential_downstream(
             columns=["target", "regulator", "pathway_name", "downstream_score", "downstream_pvalue", "downstream_fdr"]
         )
 
-    # Compute B - A differential expression per shared receiver cell type
-    de_rows = []
+    net, reg_to_pws = _load_downstream_net(downstream, species=species)
+    var_str = var_names.astype(str)
+
+    # When donor replicates are available, score ULM per donor and test B vs A across donors
+    tidy_parts = []
     if donor_key is not None and donor_key in adata.obs.columns:
         donors = adata.obs[donor_key].astype(str).to_numpy()
         valid_d = adata.obs[donor_key].notna().to_numpy()
+        donor_rows, donor_meta = [], []
         for ct in shared_cts:
-            idx_a = np.flatnonzero(m_a & (labels == ct) & valid_d)
-            idx_b = np.flatnonzero(m_b & (labels == ct) & valid_d)
-            da_means = [
-                np.asarray(X[idx_a[donors[idx_a] == d]].mean(axis=0)).ravel()
-                for d in np.unique(donors[idx_a])
-                if (donors[idx_a] == d).sum() >= min_cells
-            ]
-            db_means = [
-                np.asarray(X[idx_b[donors[idx_b] == d]].mean(axis=0)).ravel()
-                for d in np.unique(donors[idx_b])
-                if (donors[idx_b] == d).sum() >= min_cells
-            ]
-            if da_means and db_means:
-                de_rows.append(np.mean(db_means, axis=0) - np.mean(da_means, axis=0))
-            else:
-                de_rows.append(
-                    np.asarray(X[m_b & (labels == ct)].mean(axis=0)).ravel()
-                    - np.asarray(X[m_a & (labels == ct)].mean(axis=0)).ravel()
-                )
+            for cond_tag, mask in (("a", m_a), ("b", m_b)):
+                idx_ct = np.flatnonzero(mask & (labels == ct) & valid_d)
+                for d in sorted(np.unique(donors[idx_ct])):
+                    d_idx = idx_ct[donors[idx_ct] == d]
+                    if len(d_idx) >= min_cells:
+                        donor_rows.append(np.asarray(X[d_idx].mean(axis=0)).ravel())
+                        donor_meta.append((ct, cond_tag, d))
+        if donor_rows:
+            d_mat = pd.DataFrame(np.vstack(donor_rows), columns=var_str)
+            d_est, _ = dc.mt.ulm(data=d_mat, net=net, tmin=tmin)
+            meta_df = pd.DataFrame(donor_meta, columns=["target", "cond", "donor"])
+            for ct in shared_cts:
+                sub_a = meta_df[(meta_df["target"] == ct) & (meta_df["cond"] == "a")]
+                sub_b = meta_df[(meta_df["target"] == ct) & (meta_df["cond"] == "b")]
+                shared_d = sorted(set(sub_a["donor"]) & set(sub_b["donor"]))
+                if len(shared_d) >= 3:
+                    ia = sub_a.set_index("donor").loc[shared_d].index
+                    idx_a = [sub_a[sub_a["donor"] == d].index[0] for d in ia]
+                    idx_b = [sub_b[sub_b["donor"] == d].index[0] for d in ia]
+                    va = d_est.iloc[idx_a].to_numpy(dtype=float)
+                    vb = d_est.iloc[idx_b].to_numpy(dtype=float)
+                    diff_mean = (vb - va).mean(axis=0)
+                    pvals = np.ones(va.shape[1])
+                    for j in range(va.shape[1]):
+                        if np.ptp(vb[:, j] - va[:, j]) > 1e-12:
+                            res = (
+                                wilcoxon(vb[:, j] - va[:, j])
+                                if len(shared_d) >= 6
+                                else ttest_rel(vb[:, j], va[:, j])
+                            )
+                            pvals[j] = float(res.pvalue)
+                    tidy_parts.append(
+                        pd.DataFrame(
+                            {
+                                "target": ct,
+                                "regulator": d_est.columns,
+                                "downstream_score": diff_mean,
+                                "downstream_pvalue": np.nan_to_num(pvals, nan=1.0),
+                            }
+                        )
+                    )
+                elif len(sub_a) >= 2 and len(sub_b) >= 2:
+                    va = d_est.iloc[sub_a.index].to_numpy(dtype=float)
+                    vb = d_est.iloc[sub_b.index].to_numpy(dtype=float)
+                    diff_mean = vb.mean(axis=0) - va.mean(axis=0)
+                    pvals = np.ones(va.shape[1])
+                    for j in range(va.shape[1]):
+                        if np.ptp(np.concatenate([va[:, j], vb[:, j]])) > 1e-12:
+                            pvals[j] = float(mannwhitneyu(vb[:, j], va[:, j]).pvalue)
+                    tidy_parts.append(
+                        pd.DataFrame(
+                            {
+                                "target": ct,
+                                "regulator": d_est.columns,
+                                "downstream_score": diff_mean,
+                                "downstream_pvalue": np.nan_to_num(pvals, nan=1.0),
+                            }
+                        )
+                    )
+
+    if tidy_parts:
+        tidy = pd.concat(tidy_parts, ignore_index=True)
     else:
-        for ct in shared_cts:
-            de_rows.append(
-                np.asarray(X[m_b & (labels == ct)].mean(axis=0)).ravel()
-                - np.asarray(X[m_a & (labels == ct)].mean(axis=0)).ravel()
+        if donor_key is not None:
+            warnings.warn(
+                "Too few donors per condition for donor-level downstream testing; "
+                "falling back to pseudobulk ULM (p-values treat genes as independent).",
+                UserWarning,
+                stacklevel=2,
             )
-
-    de_mat = pd.DataFrame(np.vstack(de_rows), index=shared_cts, columns=var_names.astype(str))
-    net, reg_to_pws = _load_downstream_net(downstream, species=species)
-    est, pval = dc.mt.ulm(data=de_mat, net=net, tmin=tmin)
-
-    est_long = est.reset_index(names="target").melt(
-        id_vars="target", var_name="regulator", value_name="downstream_score"
-    )
-    pval_long = pval.reset_index(names="target").melt(
-        id_vars="target", var_name="regulator", value_name="downstream_pvalue"
-    )
-    tidy = est_long.merge(pval_long, on=["target", "regulator"])
+        de_rows = [
+            np.asarray(X[m_b & (labels == ct)].mean(axis=0)).ravel()
+            - np.asarray(X[m_a & (labels == ct)].mean(axis=0)).ravel()
+            for ct in shared_cts
+        ]
+        de_mat = pd.DataFrame(np.vstack(de_rows), index=shared_cts, columns=var_str)
+        est, pval = dc.mt.ulm(data=de_mat, net=net, tmin=tmin)
+        est_long = est.reset_index(names="target").melt(
+            id_vars="target", var_name="regulator", value_name="downstream_score"
+        )
+        pval_long = pval.reset_index(names="target").melt(
+            id_vars="target", var_name="regulator", value_name="downstream_pvalue"
+        )
+        tidy = est_long.merge(pval_long, on=["target", "regulator"])
     tidy["downstream_pvalue"] = tidy["downstream_pvalue"].fillna(1.0).clip(0.0, 1.0)
     tidy["downstream_fdr"] = false_discovery_control(
         tidy["downstream_pvalue"].to_numpy(dtype=np.float64), method="bh"

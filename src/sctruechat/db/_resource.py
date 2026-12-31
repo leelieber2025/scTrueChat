@@ -165,14 +165,25 @@ def load_resource(
     lig_col = "ligand.symbol" if "ligand.symbol" in df.columns else "ligand"
     rec_col = "receptor.symbol" if "receptor.symbol" in df.columns else "receptor"
 
+    def _to_subunits(col_name: str, fallback_col: str) -> list[tuple[str, ...]]:
+        if col_name in df.columns:
+            res = []
+            for v in df[col_name].values:
+                if isinstance(v, (tuple, list)):
+                    res.append(tuple(str(g).strip() for g in v if str(g).strip()))
+                else:
+                    res.append(_parse_subunits(v))
+            return res
+        return [_parse_subunits(v) for v in df[fallback_col].values]
+
     out = pd.DataFrame(
         {
             "interaction_name": df["interaction_name"].astype(str).values,
             "pathway_name": df["pathway_name"].astype(str).values,
             "ligand": df["ligand"].astype(str).values,
             "receptor": df["receptor"].astype(str).values,
-            "ligand_subunits": [_parse_subunits(v) for v in df[lig_col].values],
-            "receptor_subunits": [_parse_subunits(v) for v in df[rec_col].values],
+            "ligand_subunits": _to_subunits("ligand_subunits", lig_col),
+            "receptor_subunits": _to_subunits("receptor_subunits", rec_col),
             "annotation": df["annotation"].astype(str).values,
         }
     )
@@ -187,4 +198,9 @@ def load_resource(
         .drop_duplicates(subset=["interaction_name"])
         .reset_index(drop=True)
     )
+    inferred_sp = _infer_species(resource) or (
+        resource.attrs.get("species") if isinstance(resource, pd.DataFrame) else None
+    )
+    if inferred_sp is not None:
+        out.attrs["species"] = inferred_sp
     return out

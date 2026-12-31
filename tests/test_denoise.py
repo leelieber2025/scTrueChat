@@ -1,3 +1,5 @@
+import logging
+
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -6,7 +8,7 @@ import scipy.sparse as sp
 import sctruechat as stc
 
 
-def test_denoise_optional_ebtx_runs_and_falls_back_gracefully():
+def test_denoise_optional_ebtx_runs_and_falls_back_gracefully(caplog):
     rng = np.random.default_rng(7)
     n_per = 40
     n_bg = 60
@@ -39,5 +41,7 @@ def test_denoise_optional_ebtx_runs_and_falls_back_gracefully():
     # Tiny gene panel (<20 non-target genes) falls back cleanly to exact raw scoring
     ad_tiny = adata[:, :10].copy()
     lr_t_off = stc.tl.communicate(ad_tiny, "ct", resource=res, denoise=False, key_added=None, pathway_method=None)
-    lr_t_on = stc.tl.communicate(ad_tiny, "ct", resource=res, denoise=True, key_added=None, pathway_method=None)
+    with caplog.at_level(logging.WARNING, logger="sctruechat.tl._denoise"):
+        lr_t_on = stc.tl.communicate(ad_tiny, "ct", resource=res, denoise=True, key_added=None, pathway_method=None)
     pd.testing.assert_frame_equal(lr_t_off, lr_t_on)
+    assert any("left ligand/receptor means unchanged" in rec.message for rec in caplog.records)

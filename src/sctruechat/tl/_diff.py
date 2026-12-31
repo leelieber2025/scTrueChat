@@ -59,7 +59,7 @@ def _donor_test(a: np.ndarray, b: np.ndarray, paired: bool) -> np.ndarray:
             continue
         if not paired:
             pvals[rows] = mannwhitneyu(b[rows], a[rows], axis=1).pvalue
-        elif a.shape[1] >= 5:
+        elif a.shape[1] >= 6:
             pvals[rows] = wilcoxon(b[rows] - a[rows], axis=1).pvalue
         else:
             pvals[rows] = ttest_rel(b[rows], a[rows], axis=1).pvalue
@@ -106,12 +106,15 @@ def compare_conditions(
     donor_key: str | None = None,
     layer: str | None = None,
     use_raw: bool = False,
+    input: str = "auto",
+    species: str | None = None,
     annotation: str | list[str] | None = None,
     expr_prop: float = 0.0,
+    min_expr_cells: int = 5,
     min_cells: int = 5,
     complex_policy: str = "min",
     use_cofactors: bool = True,
-    pathway_method: str | None = "noisy_or",
+    pathway_method: str | None = "cellchat_sum",
     downstream: str | pd.DataFrame | None = None,
     downstream_tmin: int = 5,
     n_draws: int = 20,
@@ -166,17 +169,29 @@ def compare_conditions(
         raise KeyError(f"Column {condition_key!r} not found in adata.obs.")
     if adata.obs[condition_key].isna().any():
         raise ValueError(f"Column {condition_key!r} in adata.obs contains missing (NaN) values.")
+    if str(condition_a) == str(condition_b):
+        raise ValueError(f"condition_a and condition_b must differ, got {condition_a!r}.")
     if donor_key is not None and donor_key not in adata.obs.columns:
         raise KeyError(f"Column {donor_key!r} not found in adata.obs.")
     if n_draws < 1:
         raise ValueError(f"n_draws must be at least 1, got {n_draws}.")
 
-    X, var_names, _ = resolve_expression_matrix(adata, layer=layer, use_raw=use_raw)
+    X, var_names, _ = resolve_expression_matrix(
+        adata, layer=layer, use_raw=use_raw, input=input
+    )
     X = sp.csr_matrix(X)
 
     cond = adata.obs[condition_key].astype(str).to_numpy()
-    labels = adata.obs[groupby].astype(str).to_numpy()
-    in_cond = [cond == str(condition_a), cond == str(condition_b)]
+    gb_s = adata.obs[groupby]
+    valid_gb = gb_s.notna().to_numpy()
+    if not valid_gb.all():
+        warnings.warn(
+            f"Ignoring {int((~valid_gb).sum())} cells with missing (NaN) labels in adata.obs[{groupby!r}].",
+            UserWarning,
+            stacklevel=2,
+        )
+    labels = np.where(valid_gb, gb_s.astype(str).to_numpy(), "")
+    in_cond = [(cond == str(condition_a)) & valid_gb, (cond == str(condition_b)) & valid_gb]
     if not in_cond[0].any() or not in_cond[1].any():
         raise ValueError(
             f"Both conditions must have cells: {condition_a!r} ({in_cond[0].sum()}), "
@@ -205,8 +220,8 @@ def compare_conditions(
     ]  # fmt: skip
 
     res_df = load_resource(resource, annotation=annotation)
-    species = _infer_species(resource)
-    cofactors = load_cofactors(species) if (use_cofactors and species is not None) else {}
+    eff_species = species or _infer_species(resource) or res_df.attrs.get("species")
+    cofactors = load_cofactors(eff_species) if (use_cofactors and eff_species is not None) else {}
     known = set(var_names)
     rows = [
         r for r in res_df.itertuples(index=False)
@@ -277,8 +292,15 @@ def compare_conditions(
 
         lp = props[:, :, l_ids].min(axis=2)[:, all_s]
         rp = props[:, :, r_ids].min(axis=2)[:, all_t]
+        n_mat = np.asarray(sizes, dtype=np.float64)
+        l_n_pool = np.rint(props[:, :, l_ids].max(axis=2) * n_mat).sum(axis=0)[all_s]
+        r_n_pool = np.rint(props[:, :, r_ids].max(axis=2) * n_mat).sum(axis=0)[all_t]
         seen = (l_spec[:, 0][:, all_s] > 0) & (r_spec[:, 0][:, all_t] > 0)
-        keep = (seen & (lp >= expr_prop) & (rp >= expr_prop)).any(axis=0)
+        keep = (
+            (seen & (lp >= expr_prop) & (rp >= expr_prop)).any(axis=0)
+            & (l_n_pool >= min_expr_cells)
+            & (r_n_pool >= min_expr_cells)
+        )
         if not keep.any():
             continue
         s, t = all_s[keep], all_t[keep]
@@ -371,7 +393,7 @@ def compare_conditions(
         )
 
     if downstream is not None:
-        species_str = _infer_species(resource) or "human"
+        species_str = eff_species or "human"
         ds_df = compute_differential_downstream(
             adata,
             groupby=groupby,
@@ -382,6 +404,7 @@ def compare_conditions(
             donor_key=donor_key,
             layer=layer,
             use_raw=use_raw,
+            input=input,
             min_cells=min_cells,
             species=species_str,
             tmin=downstream_tmin,
@@ -398,7 +421,7 @@ def compare_conditions(
                     ds_df[ds_cols], on=["target", "pathway_name"], how="left"
                 )
                 has_ds = tbl["downstream_score"].notna()
-                sig_ds = has_ds & (tbl["downstream_pvalue"] < 0.05)
+                sig_ds = has_ds & (tbl["downstream_fdr"] < 0.05)
                 same_dir = (tbl[delta_col] * tbl["downstream_score"]) > 0
                 has_up = tbl[delta_col].abs() > 0
                 tbl["evidence_tier"] = np.select(

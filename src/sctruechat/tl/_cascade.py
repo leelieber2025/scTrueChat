@@ -17,7 +17,7 @@ def infer_cascades(
     data: pd.DataFrame | ad.AnnData,
     *,
     diff_lr: pd.DataFrame | None = None,
-    relay_prior: str | pd.DataFrame | None = "human",
+    relay_prior: str | pd.DataFrame | None = "auto",
     score_col: str | None = None,
     alpha: float = 0.20,
     min_hop_score: float | None = None,
@@ -37,14 +37,15 @@ def infer_cascades(
 
     - **Mode A (Data-driven, when ``diff_lr`` is provided)**: zero external
       prior. Both steps must change in ``diff_lr`` from :func:`compare_conditions`: Hop 1
-      (``S --L1--> Y``) is stronger in condition B (``delta_ortho > 0``) and ``Y`` upregulates
+      (``S --L1--> Y``) is stronger in condition B (``delta_spec > 0``) and ``Y`` upregulates
       the secondary ligand ``L2`` of Hop 2 (``log2fc_ligand >= lfc_thresh``). This is a joint
       change, not evidence that ``L1`` induces ``L2``.
     - **Mode B (Perturbation-calibrated relay prior, single-condition)**:
-      uses ``relay_prior`` (default ``"human"`` from Parse 10M, or ``"mouse"``,
-      or a custom DataFrame with ``primary_ligand``, ``relay_ligand``,
-      ``weight``) intersected with ligands and receptors actively expressed in
-      the user's dataset.
+      uses ``relay_prior`` (``"auto"`` infers ``"human"`` or ``"mouse"`` from
+      ``adata.uns[key]["params"]["species"]`` or ligand gene casing; or pass
+      ``"human"``, ``"mouse"``, or a custom DataFrame with ``primary_ligand``,
+      ``relay_ligand``, ``weight``) intersected with ligands and receptors
+      actively expressed in the user's dataset.
 
     Parameters
     ----------
@@ -173,7 +174,20 @@ def infer_cascades(
         if isinstance(relay_prior, pd.DataFrame):
             prior_df = relay_prior.copy()
         elif isinstance(relay_prior, str):
-            prior_df = load_relay_prior(relay_prior)
+            sp_name = relay_prior
+            if sp_name == "auto":
+                sp_hint = (
+                    adata_ref.uns.get(key, {}).get("params", {}).get("species")
+                    if adata_ref is not None
+                    else None
+                )
+                if sp_hint in {"human", "mouse"}:
+                    sp_name = sp_hint
+                else:
+                    ligs = lr_df["ligand"].dropna().astype(str).tolist()
+                    has_lower = sum(any(ch.islower() for ch in g) for g in ligs[:200])
+                    sp_name = "mouse" if ligs and (has_lower / min(len(ligs), 200)) > 0.3 else "human"
+            prior_df = load_relay_prior(sp_name)
         else:
             raise ValueError("Provide either `diff_lr` (Mode A) or `relay_prior` (Mode B).")
 
@@ -265,12 +279,9 @@ def infer_cascades(
         summary["indirect_score"] = summary["indirect_score"].fillna(0.0)
         summary["n_paths"] = summary["n_paths"].fillna(0).astype(int)
         summary["top_mediator"] = summary["top_mediator"].fillna("")
-        has_ind = summary["n_paths"] > 0
-        summary["total_score"] = np.where(
-            has_ind,
-            (1.0 - alpha) * summary["direct_score"] + alpha * summary["indirect_score"],
-            summary["direct_score"],
-        )
+        d_clip = np.clip(summary["direct_score"].to_numpy(dtype=float), 0.0, 1.0)
+        i_clip = np.clip(summary["indirect_score"].to_numpy(dtype=float), 0.0, 1.0)
+        summary["total_score"] = 1.0 - (1.0 - d_clip) * (1.0 - alpha * i_clip)
         denom = summary["direct_score"] + summary["indirect_score"]
         summary["indirect_fraction"] = np.where(denom > 0, summary["indirect_score"] / denom, 0.0)
 

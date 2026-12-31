@@ -16,10 +16,14 @@ _FONTS = [
     f
     for f in ("Arial", "Helvetica", "Liberation Sans", "DejaVu Sans")
     if f in set(font_manager.get_font_names())
-]
+] or ["DejaVu Sans"]
 _RC = {
-    "font.family": _FONTS,
+    "font.family": "sans-serif",
+    "font.sans-serif": _FONTS,
     "font.size": 8,
+    "pdf.fonttype": 42,
+    "ps.fonttype": 42,
+    "svg.fonttype": "none",
     "text.color": INK,
     "axes.labelcolor": INK,
     "axes.edgecolor": INK,
@@ -170,6 +174,20 @@ def pub_style(func: Callable) -> Callable:
             return func(*args, **kwargs)
 
     return wrapper
+
+
+def save_fig(
+    fig_or_ax: plt.Figure | plt.Axes,
+    path: str,
+    *,
+    dpi: int = 300,
+    bbox_inches: str = "tight",
+    **kwargs,
+) -> None:
+    """Save a Figure or Axes to PDF, SVG, EPS, or PNG with editable Arial text."""
+    fig = fig_or_ax.figure if isinstance(fig_or_ax, plt.Axes) else fig_or_ax
+    with plt.rc_context(_RC):
+        fig.savefig(path, dpi=dpi, bbox_inches=bbox_inches, **kwargs)
 
 
 def get_palette(

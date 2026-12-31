@@ -11,16 +11,22 @@ import scipy.sparse as sp
 logger = logging.getLogger(__name__)
 
 
-def _matrix_min_max_is_int(X: sp.spmatrix | np.ndarray) -> tuple[float, float, bool]:
-    """Inspect min, max, and integrality without densifying sparse matrices."""
-    vals = X.data if sp.issparse(X) else np.asarray(X).ravel()
+def _matrix_min_max_is_int(X: sp.spmatrix | np.ndarray) -> tuple[float, float, bool, float]:
+    """Inspect min, max, integrality, and max row sum without densifying sparse matrices."""
+    if sp.issparse(X):
+        vals = X.data
+        max_row_sum = float(np.asarray(X.sum(axis=1)).max()) if X.shape[0] > 0 else 0.0
+    else:
+        arr = np.asarray(X)
+        vals = arr.ravel()
+        max_row_sum = float(arr.sum(axis=1).max()) if arr.shape[0] > 0 else 0.0
     if vals.size == 0:
-        return 0.0, 0.0, True
+        return 0.0, 0.0, True, 0.0
     vmin = float(vals.min())
     vmax = float(vals.max())
     sample = vals if vals.size <= 50_000 else vals[:50_000]
     is_int = bool(np.allclose(sample, np.round(sample), atol=1e-6))
-    return vmin, vmax, is_int
+    return vmin, vmax, is_int, max_row_sum
 
 
 def _normalize_log1p_cp10k(
@@ -48,17 +54,29 @@ def resolve_expression_matrix(
     *,
     layer: str | None = None,
     use_raw: bool = False,
+    input: str = "auto",
 ) -> tuple[sp.spmatrix | np.ndarray, pd.Index, str]:
     """Select and validate the expression matrix, auto-normalizing raw counts when detected.
 
+    Parameters
+    ----------
+    input
+        ``"auto"`` (default), ``"counts"`` (always apply CP10k + log1p), or
+        ``"lognorm"`` (use as-is without normalizing).
+
     Priority when ``layer is None`` and ``use_raw is False``:
     1. ``adata.layers["counts"]`` if present and non-negative integer counts (auto CP10k + log1p).
-    2. ``adata.X``: auto CP10k + log1p if raw integer counts (``max > 50``), otherwise used as
-       log-normalized expression without double-logging.
-
-    Emits ``UserWarning`` when negative/scaled values are detected or when ``adata.X`` has fewer
-    genes than ``adata.raw`` (e.g., an HVG-subsetted matrix).
+    2. ``adata.X``: auto CP10k + log1p if integer counts (``max > 15`` or ``max_row_sum > 50``);
+       warns if non-integer values exceed 15 (e.g., SoupX counts or un-logged CP10k) or if
+       negative/scaled values are present.
     """
+    if input not in {"auto", "counts", "lognorm"}:
+        raise ValueError(f"Unknown input={input!r}. Choose from 'auto', 'counts', 'lognorm'.")
+    if getattr(adata, "isbacked", False):
+        raise ValueError(
+            "Backed AnnData objects are not supported directly. Call `adata = adata.to_memory()` first."
+        )
+
     if layer is not None:
         X, var_names = adata.layers[layer], adata.var_names
         source = f"layer:{layer}"
@@ -67,14 +85,22 @@ def resolve_expression_matrix(
             raise ValueError("use_raw=True requested, but adata.raw is None.")
         X, var_names = adata.raw.X, adata.raw.var_names
         source = "raw"
-    elif "counts" in adata.layers:
+    elif input != "lognorm" and "counts" in adata.layers:
         X_c = adata.layers["counts"]
-        vmin_c, vmax_c, is_int_c = _matrix_min_max_is_int(X_c)
-        if vmin_c >= -1e-6 and vmax_c > 0 and is_int_c:
+        vmin_c, vmax_c, is_int_c, _ = _matrix_min_max_is_int(X_c)
+        if vmin_c >= -1e-6 and vmax_c > 0 and (input == "counts" or is_int_c):
             if adata.raw is not None and adata.raw.n_vars > adata.n_vars:
                 warnings.warn(
                     f"adata has {adata.n_vars} genes whereas adata.raw has {adata.raw.n_vars} "
                     "genes; pass use_raw=True if ligands/receptors were subsetted out.",
+                    UserWarning,
+                    stacklevel=3,
+                )
+            elif adata.n_vars < 5000 and adata.raw is None and vmax_c > 15.0:
+                warnings.warn(
+                    f"Normalizing adata.layers['counts'] across only {adata.n_vars} genes; "
+                    "if adata was subsetted (e.g. to HVGs), library sizes may be distorted. "
+                    "Pass input='lognorm' to use pre-normalized adata.X directly.",
                     UserWarning,
                     stacklevel=3,
                 )
@@ -94,7 +120,7 @@ def resolve_expression_matrix(
             stacklevel=3,
         )
 
-    vmin, vmax, is_int = _matrix_min_max_is_int(X)
+    vmin, vmax, is_int, max_row_sum = _matrix_min_max_is_int(X)
     if vmin < -1e-6:
         warnings.warn(
             f"Input matrix ({source}) contains negative values (min={vmin:.2f}), which looks like "
@@ -105,13 +131,39 @@ def resolve_expression_matrix(
         )
         return X, var_names, f"{source}_negative_warned"
 
-    if vmax > 50.0 and is_int:
+    if input == "counts":
+        return _normalize_log1p_cp10k(X), var_names, f"{source}_counts_normalized"
+
+    if input == "lognorm":
+        if vmax > 20.0:
+            warnings.warn(
+                f"Input matrix ({source}) has max={vmax:.1f} with input='lognorm'; "
+                "verify that values are log-transformed.",
+                UserWarning,
+                stacklevel=3,
+            )
+        return X, var_names, f"{source}_log_normalized"
+
+    # input == "auto"
+    if is_int and (vmax > 15.0 or max_row_sum > 50.0):
         logger.info(
-            "Detected raw integer counts in %s (max=%.0f); applying CP10k + log1p normalization.",
+            "Detected raw integer counts in %s (max=%.0f, max_row_sum=%.0f); "
+            "applying CP10k + log1p normalization.",
             source,
             vmax,
+            max_row_sum,
         )
         return _normalize_log1p_cp10k(X), var_names, f"{source}_auto_normalized"
+
+    if not is_int and vmax > 15.0:
+        warnings.warn(
+            f"Input matrix ({source}) has non-integer values with max={vmax:.1f} (> 15), "
+            "which looks like un-logged counts (e.g. SoupX) or CP10k without log1p. "
+            "Pass input='counts' to normalize+log1p automatically, or log1p-transform first.",
+            UserWarning,
+            stacklevel=3,
+        )
+        return X, var_names, f"{source}_unlogged_warned"
 
     logger.info("Detected log-normalized expression in %s (max=%.2f); using directly.", source, vmax)
     return X, var_names, f"{source}_log_normalized"
@@ -179,14 +231,19 @@ def v3b_side_ref(
     cf: np.ndarray | float = 1.0,
     eps: float | None = None,
 ) -> tuple[np.ndarray, float, np.ndarray]:
-    """Compute V3b reference ``(col_sum, row_sum, side_score)`` on ``(n_ct, n_genes)``."""
+    """Compute V3b reference ``(col_sum, row_sum, side_score)`` on ``(n_ct, n_genes)``.
+
+    If any required subunit is completely unexpressed across all cell types
+    (``col_sum == 0``), returns strictly zero scores.
+    """
     n_ct = means.shape[0]
     if eps is None:
         eps = 0.01 / n_ct
     sq = np.sqrt(np.maximum(means[:, ids], 0.0))
     col_sum = sq.sum(axis=0)
-    safe_col = np.where(col_sum > 0, col_sum, 1.0)
-    spec_sqrt = np.where(col_sum > 0, sq / safe_col, 0.0)
+    if (col_sum <= 0).any():
+        return col_sum, 0.0, np.zeros(n_ct, dtype=np.float64)
+    spec_sqrt = sq / col_sum
     score = _soft_gmean(spec_sqrt, eps) * cf
     row_sum = float(score.sum())
     side = score / row_sum if row_sum > 0 else np.zeros(n_ct, dtype=np.float64)
@@ -217,11 +274,10 @@ def v3b_side_score(
         return side
 
     col_sum, row_sum = ref
-    if row_sum <= 0:
+    if row_sum <= 0 or (col_sum <= 0).any():
         return np.zeros(means.shape[:-1], dtype=np.float64)
     sq = np.sqrt(np.maximum(means[..., ids], 0.0))
-    safe_col = np.where(col_sum > 0, col_sum, 1.0)
-    spec_sqrt = np.where(col_sum > 0, sq / safe_col, 0.0)
+    spec_sqrt = sq / col_sum
     score = _soft_gmean(spec_sqrt, eps) * cf
     return score / row_sum
 
