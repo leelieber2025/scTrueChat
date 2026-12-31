@@ -97,6 +97,7 @@ def load_resource(
     """Load a standardized ligand-receptor-pathway resource table.
 
     Built-in resources:
+
     - ``"sctruechat_human"`` / ``"sctruechat_mouse"``: CellChatDB v2 enriched
       with perturbation-validated 2019–2025 cytokine & immune checkpoint pairs
       (IFN-λ1/2/3/4, IL-35, IL-17D–CD93, IL-1Ra/IL-36Ra, FGL1–LAG3,

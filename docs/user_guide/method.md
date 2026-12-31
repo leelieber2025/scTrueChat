@@ -1,22 +1,35 @@
 # Method
 
-## Why orthogonal row–column normalization?
+## Default scoring: sqrt-stabilized soft-complex NATMI (`natmi_spec`)
 
-Two properties of the raw means blur cell-cell communication scores, and each
-normalization removes one:
+`natmi_spec` is the default primary score across `communicate`, pathway
+aggregation, differential comparison, spatial scoring, and cascade inference:
 
-1. **Row specificity (`natmi_spec`) answers *"who has the receptor?"***:
-   a gene's mean divided by its sum over cell types, which removes differences in
-   detection between genes.
-2. **Transcriptome-wide column CDF (`scseq_cdf`) answers *"how strong is it?"***:
-   the gene's mean relative to the distribution $\mathcal{N}(\mu_c, \sigma_c)$ of all
-   expression values in cell type $c$, which removes differences in RNA content.
-   It is scaled by the standard deviation $\sigma_c$, not the standard error
-   $\sigma_c / \sqrt{n_c}$, so it does not depend on the number of cells.
-3. **Rank product (`ortho_score`) combines both**:
-   $$\text{ortho\_score} = \text{rank\_pct}(\text{natmi\_spec}) \times \text{rank\_pct}(\text{scseq\_cdf})$$
-   Values are rounded to 10 significant digits first, so that cell types with equal
-   expression get equal ranks.
+1. **Per-subunit `sqrt(mean)` NATMI specificity**: for each ligand or receptor
+   subunit $g$, take $\sqrt{\max(\bar{x}_{c,g}, 0)}$ and divide by its sum
+   across cell types. The square root stabilizes extreme expression outliers
+   while removing gene-specific capture differences.
+2. **Soft geometric mean across heteromeric subunits**: for multi-subunit
+   complexes, combine subunit specificities with
+   $\exp(\text{mean}(\log(s + \varepsilon))) - \varepsilon$ where
+   $\varepsilon = 0.01 / n_{\text{ct}}$ (and strictly $0$ when all subunits are
+   unexpressed). This rescues single-subunit scRNA-seq dropout instead of
+   zeroing out the entire complex.
+3. **Cofactor modulation & row normalization**: multiply by CellChat v2
+   cofactor factors $(1 + \text{agonist}) / (1 + \text{antagonist})$ and
+   row-normalize across cell types (or against the shared pooled reference in
+   `compare_conditions` / `compare_multi_conditions`).
+
+Alongside `natmi_spec`, `communicate` also reports two cell-count-invariant
+diagnostics:
+
+- **Transcriptome-wide column CDF (`scseq_cdf`)**: normal CDF of the gene mean
+  relative to $\mathcal{N}(\mu_c, \sigma_c)$ of all expression values in cell
+  type $c$ (scaled by the standard deviation $\sigma_c$, not the standard error
+  $\sigma_c / \sqrt{n_c}$, so it does not depend on cell count).
+- **Rank product (`ortho_score`)**:
+  $$\text{ortho\_score} = \text{rank\_pct}(\text{natmi\_spec}) \times \text{rank\_pct}(\text{scseq\_cdf})$$
+  rounded to 10 significant digits first so equal expression ties cleanly.
 
 ## Decoy receptors
 

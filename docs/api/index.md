@@ -15,7 +15,9 @@
 .. autofunction:: sctruechat.tl.communicate
 .. autofunction:: sctruechat.tl.aggregate_pathways
 .. autofunction:: sctruechat.tl.signaling_roles
+.. autofunction:: sctruechat.tl.identify_patterns
 .. autofunction:: sctruechat.tl.compare_conditions
+.. autofunction:: sctruechat.tl.compare_multi_conditions
 .. autofunction:: sctruechat.tl.infer_cascades
 .. autofunction:: sctruechat.tl.spatial_local_scores
 ```
@@ -33,12 +35,15 @@ polar layout return the `Figure`.
 .. autofunction:: sctruechat.pl.chord_gene_plot
 .. autofunction:: sctruechat.pl.network_heatmap
 .. autofunction:: sctruechat.pl.dotplot
+.. autofunction:: sctruechat.pl.gene_expression
 .. autofunction:: sctruechat.pl.contribution
 .. autofunction:: sctruechat.pl.signaling_roles_network
 .. autofunction:: sctruechat.pl.signaling_roles_heatmap
 .. autofunction:: sctruechat.pl.signaling_roles_scatter
+.. autofunction:: sctruechat.pl.river_plot
 .. autofunction:: sctruechat.pl.compare_interactions
 .. autofunction:: sctruechat.pl.info_flow
+.. autofunction:: sctruechat.pl.multi_info_flow
 .. autofunction:: sctruechat.pl.compare_networks
 .. autofunction:: sctruechat.pl.diff_circle_plot
 .. autofunction:: sctruechat.pl.diff_heatmap
