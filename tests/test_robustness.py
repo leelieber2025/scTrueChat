@@ -332,3 +332,49 @@ def test_infer_cascades_empty_lr_updates_uns(synthetic_adata):
     assert res2["summary"].empty
     assert "cascades" in ctrl2.uns["sctruechat"]
     assert ctrl2.uns["sctruechat"]["cascades"]["summary"].empty
+
+
+def test_v3b_rescues_single_subunit_dropout_and_zeros_all_absent():
+    """V3b rescues single-subunit dropout in heteromeric complexes while keeping all-zero at 0."""
+    genes = ["L1", "R1", "R2", "BG1", "BG2"]
+    # 4 cell types: Sender (L1 only), Both (R1+R2), Partial (R1 only, R2=0), Neither (no R)
+    n_per = 10
+    X = np.zeros((4 * n_per, len(genes)), dtype=np.float32)
+    X[:n_per, 0] = 2.0  # Sender: L1
+    X[n_per : 2 * n_per, 1] = 2.0  # Both: R1
+    X[n_per : 2 * n_per, 2] = 2.0  # Both: R2
+    X[2 * n_per : 3 * n_per, 1] = 2.0  # Partial: R1 only (R2 dropped out)
+    X[:, 3:] = 0.5  # background
+    obs = pd.DataFrame(
+        {
+            "ct": ["Sender"] * n_per + ["Both"] * n_per + ["Partial"] * n_per + ["Neither"] * n_per,
+        }
+    )
+    adata = ad.AnnData(X=sp.csr_matrix(X), obs=obs, var=pd.DataFrame(index=genes))
+    res_df = pd.DataFrame({"ligand": ["L1"], "receptor": ["R1_R2"], "pathway_name": ["P1"]})
+
+    lr = stc.tl.communicate(adata, groupby="ct", resource=res_df, pathway_method=None)
+    from_sender = lr[lr["source"] == "Sender"].set_index("target")
+    assert "Both" in from_sender.index
+    assert "Partial" in from_sender.index
+    assert "Neither" not in from_sender.index
+    assert from_sender.loc["Both", "natmi_spec"] > from_sender.loc["Partial", "natmi_spec"] > 0.0
+    assert np.isclose(from_sender["receptor_spec"].sum(), 1.0, atol=1e-12)
+
+    # Also verify compare_conditions and compare_multi_conditions rescue Partial & preserve 4x shift
+    adata_b = adata.copy()
+    adata_b.X = adata_b.X * 4.0
+    both = ad.concat({"a": adata, "b": adata_b}, label="cond", index_unique="-")
+    diff = stc.tl.compare_conditions(
+        both, groupby="ct", condition_key="cond", condition_a="a", condition_b="b", resource=res_df
+    )["lr"]
+    diff_s = diff[diff["source"] == "Sender"].set_index("target")
+    assert "Partial" in diff_s.index and "Neither" not in diff_s.index
+    assert (diff_s["delta_spec"] > 0).all()
+
+    multi = stc.tl.compare_multi_conditions(
+        both, groupby="ct", condition_key="cond", conditions=["a", "b"], resource=res_df
+    )["lr"]
+    m_partial = multi[(multi["source"] == "Sender") & (multi["target"] == "Partial")].set_index("condition")
+    assert m_partial.loc["b", "natmi_spec"] > m_partial.loc["a", "natmi_spec"] > 0.0
+

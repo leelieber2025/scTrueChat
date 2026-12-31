@@ -4,6 +4,16 @@ All notable changes to **scTrueChat** are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **Sqrt-stabilized soft-complex NATMI specificity (V3b) is now the default `natmi_spec` scorer**
+  across `communicate`, `compare_conditions`, and `compare_multi_conditions`. Each subunit is
+  normalized across cell types via `sqrt(mean)` NATMI specificity, combined across heteromeric
+  subunits via a soft geometric mean (`eps = 0.01 / n_ct`, rescuing single-subunit scRNA-seq
+  dropout while keeping all-zero complexes strictly 0), modulated by CellChat v2 cofactors, and
+  row-normalized (with shared pooled references in differential/multi-condition comparisons).
+  Improves human Parse 10M AUROC from 0.6548 to 0.6767 (exogenous, p = 0.023) and 0.6456 to
+  0.6767 (endogenous, p = 0.012), and +0.045–0.049 on 2x cell-count-matched pairs.
+
 ### Fixed
 - **Decoy receptors are no longer scored as productive receptors.** CellChatDB lists `IL1R2`,
   `IL13RA2`, `ACKR1`/`ACKR2`/`ACKR3`/`ACKR4` and `TNFRSF11B` as receptors of their ligands, so a

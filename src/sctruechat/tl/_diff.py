@@ -11,7 +11,13 @@ from scipy.stats import false_discovery_control, mannwhitneyu, norm, ttest_rel, 
 from ..db import load_cofactors, load_resource
 from ..db._resource import _infer_species
 from ._downstream import compute_differential_downstream
-from ._expression import lr_expression, round_significant
+from ._expression import (
+    cofactor_factor,
+    lr_expression,
+    round_significant,
+    v3b_side_ref,
+    v3b_side_score,
+)
 from ._pathway import aggregate_pathways
 from ._score import _compute_group_stats
 
@@ -239,10 +245,10 @@ def compare_conditions(
                 means[k, 0, c] = np.asarray(sub.mean(axis=0)).ravel()
                 means[k, 1:, c] = _subsampled_means(sub, int(n_equal[c]), n_draws, rng)
                 props[k, c] = np.asarray((sub > 0).mean(axis=0)).ravel()
+    means_pool = means[:, 0].mean(axis=0)
+    flat_means = means.reshape(-1, len(genes))
     lig, rec = lr_expression(means, rows, gene_to_idx, cofactors, complex_policy)
-    lig_pool, rec_pool = lr_expression(
-        means[:, 0].mean(axis=0), rows, gene_to_idx, cofactors, complex_policy
-    )
+    lig_pool, rec_pool = lr_expression(means_pool, rows, gene_to_idx, cofactors, complex_policy)
 
     def strength(expr: np.ndarray) -> np.ndarray:
         return (norm.cdf(expr, bg_mean, bg_std) - floor) / (1.0 - floor)
@@ -252,19 +258,41 @@ def compare_conditions(
     eps = 1.0 / n_equal  # detection limit
     records, row_ids = [], []
     for i, row in enumerate(rows):
-        lp = props[:, :, [gene_to_idx[g] for g in row.ligand_subunits]].min(axis=2)[:, all_s]
-        rp = props[:, :, [gene_to_idx[g] for g in row.receptor_subunits]].min(axis=2)[:, all_t]
-        seen = (lig[i, :, 0][:, all_s] > 0) & (rec[i, :, 0][:, all_t] > 0)
+        l_ids = [gene_to_idx[g] for g in row.ligand_subunits]
+        r_ids = [gene_to_idx[g] for g in row.receptor_subunits]
+        if cofactors:
+            cf_l_pool = cofactor_factor(
+                means_pool, gene_to_idx, cofactors, row.agonist, row.antagonist
+            )
+            cf_r_pool = cofactor_factor(
+                means_pool, gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
+            )
+            cf_l = cofactor_factor(
+                flat_means, gene_to_idx, cofactors, row.agonist, row.antagonist
+            ).reshape(means.shape[:-1])
+            cf_r = cofactor_factor(
+                flat_means, gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
+            ).reshape(means.shape[:-1])
+        else:
+            cf_l_pool = cf_r_pool = cf_l = cf_r = 1.0
+
+        l_col, l_row, l_ref = v3b_side_ref(means_pool, l_ids, cf_l_pool)
+        r_col, r_row, r_ref = v3b_side_ref(means_pool, r_ids, cf_r_pool)
+        l_spec = v3b_side_score(means, l_ids, cf_l, ref=(l_col, l_row))
+        r_spec = v3b_side_score(means, r_ids, cf_r, ref=(r_col, r_row))
+
+        lp = props[:, :, l_ids].min(axis=2)[:, all_s]
+        rp = props[:, :, r_ids].min(axis=2)[:, all_t]
+        seen = (l_spec[:, 0][:, all_s] > 0) & (r_spec[:, 0][:, all_t] > 0)
         keep = (seen & (lp >= expr_prop) & (rp >= expr_prop)).any(axis=0)
         if not keep.any():
             continue
         s, t = all_s[keep], all_t[keep]
-        l_sum, r_sum = lig_pool[i].sum(), rec_pool[i].sum()
-        ref_spec = lig_pool[i][s] * rec_pool[i][t] / (l_sum * r_sum)
+        ref_spec = l_ref[s] * r_ref[t]
         ref_cdf = np.minimum(strength(lig_pool[i])[s], strength(rec_pool[i])[t])
 
         l_draw, r_draw = lig[i, :, 1:], rec[i, :, 1:]  # (condition, draw, cell type)
-        spec = l_draw[..., s] * r_draw[..., t] / (l_sum * r_sum)
+        spec = l_spec[:, 1:][..., s] * r_spec[:, 1:][..., t]
         cdf = np.minimum(strength(l_draw)[..., s], strength(r_draw)[..., t])
         ortho = _percentile_in(ref_spec, spec)[0] * _percentile_in(ref_cdf, cdf)[0]
         lfc_lig = np.diff(np.log2(l_draw + eps).mean(axis=1), axis=0)[0][s]

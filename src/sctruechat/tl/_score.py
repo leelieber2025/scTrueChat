@@ -10,7 +10,13 @@ from scipy.stats import false_discovery_control, norm
 
 from ..db import load_cofactors, load_resource
 from ..db._resource import _infer_species
-from ._expression import aggregate_complex, cofactor_factor, lr_expression, rank_pct
+from ._expression import (
+    aggregate_complex,
+    cofactor_factor,
+    lr_expression,
+    rank_pct,
+    v3b_side_score,
+)
 from ._pathway import aggregate_pathways, signaling_roles
 from ._spatial import auto_spatial_ranges, sample_labels, spatial_proximity_matrix
 
@@ -150,8 +156,12 @@ def communicate(
 
     Combines two cell-count-invariant orthogonal estimators:
 
-    - **NATMI row specificity** (``natmi_spec``): fraction of a ligand/receptor's
-      total expression carried by each cell type (answers *"which cell types?"*).
+    - **Sqrt-stabilized soft-complex NATMI specificity** (``natmi_spec``):
+      per-subunit ``sqrt(mean)`` row specificity combined across heteromeric
+      subunits via soft geometric mean (``eps = 0.01 / n_ct``), modulated by
+      CellChat v2 cofactors and row-normalized across cell types. Rescues
+      single-subunit scRNA-seq dropout while staying strictly 0 when all
+      subunits are unexpressed.
     - **scSeqComm transcriptome-wide column CDF** (``scseq_cdf``): normal CDF of
       gene mean scaled by the cell type's full-transcriptome **standard deviation**
       (cell-count invariant, avoiding standard-error saturation in abundant cell
@@ -345,20 +355,21 @@ def communicate(
         l_mean = aggregate_complex(gene_means[:, l_ids].T, complex_policy)
         r_mean = aggregate_complex(gene_means[:, r_ids].T, complex_policy)
         if cofactors:
-            l_mean = l_mean * cofactor_factor(
-                gene_means, gene_to_idx, cofactors, row.agonist, row.antagonist
-            )
-            r_mean = r_mean * cofactor_factor(
+            l_cf = cofactor_factor(gene_means, gene_to_idx, cofactors, row.agonist, row.antagonist)
+            r_cf = cofactor_factor(
                 gene_means, gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
             )
+            l_mean = l_mean * l_cf
+            r_mean = r_mean * r_cf
+        else:
+            l_cf = 1.0
+            r_cf = 1.0
         l_prop = gene_props[:, l_ids].min(axis=1)
         r_prop = gene_props[:, r_ids].min(axis=1)
 
-        # Row specificity (NATMI): fraction of total expression across cell types
-        l_sum = l_mean.sum()
-        r_sum = r_mean.sum()
-        l_spec = (l_mean / l_sum) if l_sum > 0 else np.zeros(n_ct)
-        r_spec = (r_mean / r_sum) if r_sum > 0 else np.zeros(n_ct)
+        # V3b row specificity: per-subunit sqrt-NATMI -> soft gmean -> cofactor -> row-norm
+        l_spec = v3b_side_score(gene_means, l_ids, l_cf)
+        r_spec = v3b_side_score(gene_means, r_ids, r_cf)
 
         # Column transcriptome-wide normal CDF scaled by SD (cell-count invariant)
         l_cdf = np.where(l_mean > 0, norm.cdf(l_mean, loc=ct_bg_mean, scale=ct_bg_std), 0.0)
@@ -366,7 +377,7 @@ def communicate(
 
         pass_mask = (l_prop[src_idx] >= expr_prop) & (r_prop[tgt_idx] >= expr_prop)
         if expr_prop == 0.0:
-            pass_mask &= (l_mean[src_idx] > 0) & (r_mean[tgt_idx] > 0)
+            pass_mask &= (l_spec[src_idx] > 0) & (r_spec[tgt_idx] > 0)
         if not np.any(pass_mask):
             continue
 

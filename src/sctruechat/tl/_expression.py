@@ -51,6 +51,68 @@ def aggregate_complex(values: np.ndarray, policy: str) -> np.ndarray:
     raise ValueError(f"Unknown complex_policy {policy!r}. Choose from 'min', 'gmean', 'mean'.")
 
 
+def _soft_gmean(x: np.ndarray, eps: float) -> np.ndarray:
+    """Soft geometric mean along the last axis; strictly 0 when all subunits are 0."""
+    if x.shape[-1] == 1:
+        return x[..., 0]
+    any_pos = (x > 0).any(axis=-1)
+    gm = np.exp(np.mean(np.log(x + eps), axis=-1)) - eps
+    return np.where(any_pos, np.maximum(gm, 0.0), 0.0)
+
+
+def v3b_side_ref(
+    means: np.ndarray,
+    ids: list[int],
+    cf: np.ndarray | float = 1.0,
+    eps: float | None = None,
+) -> tuple[np.ndarray, float, np.ndarray]:
+    """Compute V3b reference ``(col_sum, row_sum, side_score)`` on ``(n_ct, n_genes)``."""
+    n_ct = means.shape[0]
+    if eps is None:
+        eps = 0.01 / n_ct
+    sq = np.sqrt(np.maximum(means[:, ids], 0.0))
+    col_sum = sq.sum(axis=0)
+    safe_col = np.where(col_sum > 0, col_sum, 1.0)
+    spec_sqrt = np.where(col_sum > 0, sq / safe_col, 0.0)
+    score = _soft_gmean(spec_sqrt, eps) * cf
+    row_sum = float(score.sum())
+    side = score / row_sum if row_sum > 0 else np.zeros(n_ct, dtype=np.float64)
+    return col_sum, row_sum, side
+
+
+def v3b_side_score(
+    means: np.ndarray,
+    ids: list[int],
+    cf: np.ndarray | float = 1.0,
+    eps: float | None = None,
+    *,
+    ref: tuple[np.ndarray, float] | None = None,
+) -> np.ndarray:
+    """V3b side specificity: per-subunit sqrt-NATMI -> soft geometric mean -> cofactor -> row-norm.
+
+    Supports ``means`` of shape ``(n_ct, n_genes)`` or ``(..., n_ct, n_genes)``.
+    When ``ref=(col_sum, row_sum)`` from ``v3b_side_ref`` is provided, normalizes
+    against the shared pooled reference so global expression shifts are preserved.
+    """
+    n_ct = means.shape[-2]
+    if eps is None:
+        eps = 0.01 / n_ct
+    if ref is None:
+        if means.ndim != 2:
+            raise ValueError("ref must be provided when means has more than 2 dimensions.")
+        _, _, side = v3b_side_ref(means, ids, cf, eps)
+        return side
+
+    col_sum, row_sum = ref
+    if row_sum <= 0:
+        return np.zeros(means.shape[:-1], dtype=np.float64)
+    sq = np.sqrt(np.maximum(means[..., ids], 0.0))
+    safe_col = np.where(col_sum > 0, col_sum, 1.0)
+    spec_sqrt = np.where(col_sum > 0, sq / safe_col, 0.0)
+    score = _soft_gmean(spec_sqrt, eps) * cf
+    return score / row_sum
+
+
 def lr_expression(
     means: np.ndarray,
     rows: list,

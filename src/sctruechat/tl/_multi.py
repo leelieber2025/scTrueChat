@@ -9,7 +9,7 @@ from ..db import load_cofactors, load_resource
 from ..db._resource import _infer_species
 from ._expression import aggregate_complex as _aggregate_complex
 from ._expression import cofactor_factor as _cofactor_factor
-from ._expression import rank_pct, round_significant
+from ._expression import rank_pct, round_significant, v3b_side_ref, v3b_side_score
 from ._pathway import aggregate_pathways
 from ._score import _compute_group_stats
 
@@ -137,38 +137,49 @@ def compare_multi_conditions(
     pw_frames = []
     summary_rows = []
 
-    # Precompute per-condition complex means for pooled NATMI denominator
+    # Pooled gene means across conditions for shared V3b reference
+    gm_pool = np.mean([stats[c][0] for c in cond_list], axis=0)
+
+    # Precompute per-condition complex means & pooled V3b specificity
     per_cond_records: dict[str, list[pd.DataFrame]] = {c: [] for c in cond_list}
     for row in valid_rows:
         l_ids = [gene_to_idx[g] for g in row.ligand_subunits]
         r_ids = [gene_to_idx[g] for g in row.receptor_subunits]
 
-        l_means_c, r_means_c = {}, {}
-        for c in cond_list:
-            gm = stats[c][0]
-            lm = _aggregate_complex(gm[:, l_ids].T, complex_policy)
-            rm = _aggregate_complex(gm[:, r_ids].T, complex_policy)
-            if cofactors:
-                lm = lm * _cofactor_factor(gm, gene_to_idx, cofactors, row.agonist, row.antagonist)
-                rm = rm * _cofactor_factor(
-                    gm, gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
-                )
-            l_means_c[c] = round_significant(lm)
-            r_means_c[c] = round_significant(rm)
-
-        l_pool_sum = float(np.mean([l_means_c[c].sum() for c in cond_list]))
-        r_pool_sum = float(np.mean([r_means_c[c].sum() for c in cond_list]))
+        if cofactors:
+            l_cf_pool = _cofactor_factor(
+                gm_pool, gene_to_idx, cofactors, row.agonist, row.antagonist
+            )
+            r_cf_pool = _cofactor_factor(
+                gm_pool, gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
+            )
+        else:
+            l_cf_pool = r_cf_pool = 1.0
+        l_col, l_row, _ = v3b_side_ref(gm_pool, l_ids, l_cf_pool)
+        r_col, r_row, _ = v3b_side_ref(gm_pool, r_ids, r_cf_pool)
 
         # Collect per-condition slices first so ortho_score ranks against the pooled reference
         row_slices = []
         for c in cond_list:
-            _, gp, _, _, n_c = stats[c]
-            lm, rm = l_means_c[c], r_means_c[c]
+            gm, gp, _, _, n_c = stats[c]
+            lm = _aggregate_complex(gm[:, l_ids].T, complex_policy)
+            rm = _aggregate_complex(gm[:, r_ids].T, complex_policy)
+            if cofactors:
+                l_cf = _cofactor_factor(gm, gene_to_idx, cofactors, row.agonist, row.antagonist)
+                r_cf = _cofactor_factor(
+                    gm, gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
+                )
+                lm = lm * l_cf
+                rm = rm * r_cf
+            else:
+                l_cf = r_cf = 1.0
+            lm = round_significant(lm)
+            rm = round_significant(rm)
             lp = gp[:, l_ids].min(axis=1)
             rp = gp[:, r_ids].min(axis=1)
 
-            ls = (lm / l_pool_sum) if l_pool_sum > 0 else np.zeros(n_ct)
-            rs = (rm / r_pool_sum) if r_pool_sum > 0 else np.zeros(n_ct)
+            ls = v3b_side_score(gm, l_ids, l_cf, ref=(l_col, l_row))
+            rs = v3b_side_score(gm, r_ids, r_cf, ref=(r_col, r_row))
             lc = np.where((lm > 0) & (n_c > 0), norm.cdf(lm, loc=bg_m_pool, scale=bg_s_pool), 0.0)
             rc = np.where((rm > 0) & (n_c > 0), norm.cdf(rm, loc=bg_m_pool, scale=bg_s_pool), 0.0)
 
@@ -179,7 +190,7 @@ def compare_multi_conditions(
                 & (rp[tgt_idx] >= expr_prop)
             )
             if expr_prop == 0.0:
-                mask &= (lm[src_idx] > 0) & (rm[tgt_idx] > 0)
+                mask &= (ls[src_idx] > 0) & (rs[tgt_idx] > 0)
             if not np.any(mask):
                 continue
 
