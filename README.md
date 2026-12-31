@@ -16,12 +16,14 @@ transcriptomics.
   cofactors.
 - **Pathways, roles, and patterns**: `noisy_or` / `sum` pathway pooling,
   network centrality roles, and NMF signaling patterns.
-- **Differential and multi-condition analysis**: pooled-reference scoring at
-  equal cell counts, donor-level pseudobulk FDR, and optional `decoupler`
-  downstream activity.
+- **Differential, multi-condition, and timecourse analysis**: pooled-reference
+  scoring at equal cell counts, donor-level pseudobulk FDR, two-way
+  `time × treatment` interaction tests (`stc.tl.compare_timecourse`), and
+  optional receiver downstream target validation (`downstream="nichenet"`,
+  `"progeny"`, or `"cytosig"` via `decoupler`).
 - **Spatial and two-hop cascades**: 2D/3D `cKDTree` proximity weighting,
-  local hotspots, two-hop paracrine cascades, and CellChat-style plots
-  (`stc.pl`).
+  local hotspots, two-hop paracrine cascades, CellChat-style plots (`stc.pl`),
+  and editable Arial PDF/SVG export (`stc.pl.save_fig`).
 
 Full documentation: **[sctruechat.readthedocs.io](https://sctruechat.readthedocs.io/en/latest/)**.
 

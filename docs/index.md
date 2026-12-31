@@ -12,15 +12,17 @@ analysis in single-cell and spatial transcriptomics.
   uses bundled human and mouse resources (`sctruechat_human` and
   `sctruechat_mouse`) for `noisy_or` or `sum` pathway pooling, network
   centrality roles, and NMF signaling patterns.
-- **Differential and multi-condition analysis (`stc.tl.compare_conditions`, `compare_multi_conditions`)**:
+- **Differential, multi-condition, and timecourse analysis (`stc.tl.compare_conditions`, `compare_multi_conditions`, `compare_timecourse`)**:
   scores conditions on a shared pooled reference with equal cell counts per
-  cell type, optional donor-level pseudobulk FDR (`donor_key`), and optional
-  receiver downstream activity (`downstream="progeny"` or `"cytosig"` via
+  cell type, optional donor-level pseudobulk FDR (`donor_key`), two-way
+  `time × treatment` interaction tests, and optional receiver downstream target
+  validation (`downstream="nichenet"`, `"progeny"`, or `"cytosig"` via
   `decoupler`).
 - **Spatial proximity and two-hop cascades (`spatial_key`, `stc.tl.infer_cascades`)**:
   `cKDTree` spatial proximity weighting (2D or 3D, with `sample_key` for
   multi-section data), local hotspot mapping, two-hop paracrine cascade
-  inference, and CellChat-style plots (`stc.pl`).
+  inference, CellChat-style plots (`stc.pl`), and editable Arial PDF/SVG export
+  (`stc.pl.save_fig`).
 
 ```{toctree}
 :maxdepth: 3

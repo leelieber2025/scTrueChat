@@ -5,9 +5,25 @@ All notable changes to **scTrueChat** are documented in this file.
 ## [0.2.2] - 2026-12-31
 
 ### Added
-- `measure="count"` mode in `stc.pl.circle_plot` and `stc.pl.network_heatmap` (alongside default `measure="weight"`).
-- `stc.pl.pattern_dotplot` (CellChat `netAnalysis_dot`) and `stc.pl.rank_similarity` (CellChat `rankSimilarity`).
-- Expandable per-function API Reference in Read the Docs (`db`, `tl`, `pl`) and full CellChat plot coverage in Tutorials 1 and 2.
+- **Multi-timepoint factorial comparison (`stc.tl.compare_timecourse`)**: scores all `timepoint × group` arms on a single shared pooled reference with equal-cell-count subsampling, subtracts matched controls (`Δ(t) = Treated(t) − Control(t)`), tags asymmetric cell types (`composition`), computes full-cell donor-level SEM/p-values/BH-FDR (excluding rare under-replicated cell types with a warning), and runs a two-way `time × treatment` interaction F-test (`interaction_pvalue`, `interaction_fdr`).
+- **Timecourse visualizations (`stc.pl`)**: `timepoint_diff_heatmap` (global, single-pathway, or single-cluster), `pathway_trajectory` (`mode="groups"` or `"delta"` with `overlay=True`), `cluster_trajectory`, and `timepoint_diff_network` (`kind="circle"` or `"heatmap"`, masking absent clusters and handling empty timepoints).
+- **Tutorial 5 (`docs/tutorials/05_timecourse.ipynb`)**: real multi-timepoint mouse prefrontal cortex cocaine vs. saline withdrawal dataset (`GSE124952`, 24,822 cells).
+- **Bundled offline NicheNet ligand-target priors (`stc.db.load_nichenet_prior`, `downstream="nichenet"`)**: 481 human ligands and 614 mouse ligands (top-100 targets per ligand) for ligand-level receiver downstream target validation in `compare_conditions`, showcased in Tutorial 2 Part VII.
+- **Editable Arial vector figure export (`stc.pl.save_fig`)**: defaults to Arial with `pdf.fonttype=42`, `ps.fonttype=42`, and `svg.fonttype="none"` for PDF/SVG/EPS/PNG output.
+- **Optional `pseudo_replicates`** parameter in `compare_conditions` and `compare_timecourse` for pooled or single-sample cohorts without `donor_key` (with a clear within-sample variability warning).
+- `measure="count"` mode in `stc.pl.circle_plot` and `stc.pl.network_heatmap`, `stc.pl.pattern_dotplot` (`netAnalysis_dot`), and `stc.pl.rank_similarity` (`rankSimilarity`).
+- Explicit `input="auto" | "counts" | "lognorm"` expression matrix handling wired consistently across `communicate`, `compare_conditions`, `compare_multi_conditions`, `compute_differential_downstream`, `spatial_local_scores`, `gene_expression`, and spatial feature/signal plots.
+- Expandable per-function API Reference in Read the Docs (`db`, `tl`, `pl`) and Python 3.13 + `downstream` CI coverage.
+
+### Changed
+- **Noise & co-expression filtering**: added `min_expr_cells=5` (global per-subunit floor plus adaptive per-cluster floor `min(min_expr_cells, max(2, ceil(0.05 * n_c)))`) and multi-subunit co-expression check (`complex_coexpr_ok`), eliminating single-cell noise spikes and non-coexpressed heteromer artifacts while preserving low-proportion receptors in small clusters.
+- **Unified donor testing**: `compare_conditions` and `compute_differential_downstream` use paired `ttest_rel` (for all paired `n >= 3`) and Welch `ttest_ind` (unpaired), removing the `n=6` Wilcoxon multiple-testing power cliff; without biological replicates, `evidence_tier` is capped at `"suggestive"` with a warning.
+- **`compare_multi_conditions`** now uses equal-cell-count subsampling (`n_draws=20`) matching `compare_conditions`, and both default to `pathway_method="cellchat_sum"`.
+- **`infer_cascades`** defaults `relay_prior="auto"` (species auto-detection) and uses monotonic total scoring `1 - (1 - direct) * (1 - alpha * indirect)`.
+
+### Fixed
+- Deduplicated built-in LR resources on `(ligand_subunits, receptor_subunits, pathway_name)` (fixing mouse `IFN-III` and `POMC` double-counting), fixed `IFN-lII` typo in `cellchatdb_mouse.csv`, preserved `*_subunits` and `species` metadata on DataFrame round-trip (warning when custom DataFrames omit `species`), and restored provenance columns in human/mouse relay priors.
+- Fixed CytoSig column mapping for `decoupler >= 2.2`, PROGENy `EGFR`/`Estrogen`/`Androgen` pathway mappings, `diff_dotplot` FDR ring and legend label, `NaN` handling in `groupby`, integer cell-type labels, `np.float32` `spatial_range`, and self-proximity expectation under random mixing.
 
 ## [0.2.1] - 2026-12-31
 

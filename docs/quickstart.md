@@ -1,7 +1,8 @@
 # Quickstart
 
-`scTrueChat` expects log-normalized expression (for example, `sc.pp.normalize_total`
-followed by `sc.pp.log1p`) in `adata.X` or in a named layer (`layer=...`).
+`scTrueChat` accepts either raw integer counts (in `adata.layers["counts"]` or
+`adata.X`, auto-normalized internally with CP10k + `log1p`) or log-normalized
+expression in `adata.X` (override with `input="counts"` or `input="lognorm"`).
 
 ## Single condition
 
@@ -32,7 +33,7 @@ diff = stc.tl.compare_conditions(
     condition_a="control",
     condition_b="treated",
     donor_key="donor",
-    downstream="progeny",  # optional; requires sctruechat[downstream]
+    downstream="nichenet",  # or "progeny" / "cytosig"; requires sctruechat[downstream]
 )
 
 labels = dict(condition_a_label="Control", condition_b_label="Treated")
@@ -59,4 +60,25 @@ stc.pl.spatial_cells(adata, "cell_type")
 stc.pl.spatial_network(adata, pathway="CXCL")
 stc.pl.spatial_feature(adata, ["CXCL12", "CXCR4"])
 stc.pl.spatial_signal(adata, "CXCL12_CXCR4", groupby="cell_type")
+```
+
+## Multi-timepoint (Treated vs. Control) & vector export
+
+```python
+tc = stc.tl.compare_timecourse(
+    adata,
+    groupby="cell_type",
+    time_key="timepoint",
+    group_key="treatment",
+    control="Saline",
+    treated="Cocaine",
+    donor_key="donor",
+)
+fig = stc.pl.timepoint_diff_heatmap(tc, top_n=18)
+stc.pl.pathway_trajectory(tc, pathways=["WNT", "Glutamate"], mode="groups")
+stc.pl.cluster_trajectory(tc, clusters=["Excitatory", "OPC"], mode="delta")
+stc.pl.timepoint_diff_network(tc, pathway="Glutamate", kind="circle")
+
+# Editable Arial vector export (PDF, SVG, EPS, or PNG)
+stc.pl.save_fig(fig, "timecourse_heatmap.pdf")
 ```

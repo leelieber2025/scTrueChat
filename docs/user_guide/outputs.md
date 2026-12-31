@@ -25,4 +25,13 @@ Returns `{"lr": df_lr, "pathway": df_pathway}` (and `"downstream"` when `downstr
 - `composition` is `"shared"` when both cell types are present in both conditions, and `"a_only"` or `"b_only"` otherwise.
 - `scseq_cdf_a/b` is rescaled so that zero expression maps to `0`.
 - With `donor_key`, `pvalue` and `fdr` are `NaN` for pairs where too few donors contain both cell types.
-- With `downstream`, `downstream_score`, `downstream_pvalue`, `downstream_fdr`, and `evidence_tier` (`supported`, `receptor_only`, `downstream_only`, `unmapped`, `none`) are joined to `lr` and `pathway`.
+- With `downstream`, `downstream_score`, `downstream_pvalue`, `downstream_fdr`, and `evidence_tier` (`supported`, `suggestive`, `receptor_only`, `downstream_only`, `unmapped`, `none`) are joined to `lr` and `pathway`.
+
+## Multi-timepoint factorial comparison (`stc.tl.compare_timecourse`)
+
+Returns a dictionary with:
+
+- `lr`, `pathway`: per-timepoint paired `score_control`, `score_treated`, `delta_score`, `log2fc_score`, and `composition` (`shared`, `control_only`, `treated_only`, `absent`).
+- `pathway_summary`: per-timepoint pathway totals over `shared` pairs; with `donor_key` (or `pseudo_replicates`), adds `sem_control`, `sem_treated`, `pvalue`, `fdr`, `interaction_pvalue`, and `interaction_fdr`.
+- `cluster_summary`, `cluster_pathway`: per-timepoint outgoing, incoming, and total signaling changes per cluster (and per cluster × pathway).
+- `summary`, `meta`: per-`(timepoint, group)` counts/strengths and ordered timepoint/cell-type metadata.
