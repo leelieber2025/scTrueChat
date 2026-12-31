@@ -2,6 +2,13 @@
 
 All notable changes to **scTrueChat** are documented in this file.
 
+## [0.2.2] - 2026-12-31
+
+### Added
+- `measure="count"` mode in `stc.pl.circle_plot` and `stc.pl.network_heatmap` (alongside default `measure="weight"`).
+- `stc.pl.pattern_dotplot` (CellChat `netAnalysis_dot`) and `stc.pl.rank_similarity` (CellChat `rankSimilarity`).
+- Expandable per-function API Reference in Read the Docs (`db`, `tl`, `pl`) and full CellChat plot coverage in Tutorials 1 and 2.
+
 ## [0.2.1] - 2026-12-31
 
 ### Added
