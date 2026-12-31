@@ -13,13 +13,16 @@ from ..db._resource import _infer_species
 from ._downstream import compute_differential_downstream
 from ._expression import (
     adaptive_min_cells,
+    assign_pseudo_replicates,
     cofactor_factor,
+    complex_coexpr_ok,
     global_subunit_expr_ok,
     lr_expression,
     resolve_expression_matrix,
     round_significant,
     v3b_side_ref,
     v3b_side_score,
+    warn_missing_cofactor_species,
 )
 from ._pathway import aggregate_pathways
 from ._score import _compute_group_stats
@@ -104,6 +107,7 @@ def compare_conditions(
     resource: str | pd.DataFrame = "sctruechat_human",
     *,
     donor_key: str | None = None,
+    pseudo_replicates: int | None = None,
     layer: str | None = None,
     use_raw: bool = False,
     input: str = "auto",
@@ -142,9 +146,13 @@ def compare_conditions(
     ----------
     donor_key
         Optional donor column. Adds donor-level pseudobulk tests on ``log1p(lr_means)`` with
-        BH FDR: paired (Wilcoxon from 5 donors, t-test below) with at least 3 shared donors,
-        else Mann-Whitney U. Donors with fewer than ``min_cells`` cells of a cell type are
-        left out for its pairs; pairs with too few donors get ``NaN``.
+        BH FDR: paired ``ttest_rel`` with at least 3 shared donors, else Welch ``ttest_ind``.
+        Donors with fewer than ``min_cells`` cells of a cell type are left out for its pairs;
+        pairs with too few donors get ``NaN``.
+    pseudo_replicates
+        Optional integer (e.g. ``3``) for pooled or single-sample datasets without biological
+        replicates. Randomly partitions each condition × cell type into ``pseudo_replicates``
+        balanced splits to compute within-sample pseudobulk p-values/FDR (with a warning).
     expr_prop
         Minimum fraction of expressing cells, to be met in at least one condition.
     min_cells
@@ -221,6 +229,7 @@ def compare_conditions(
 
     res_df = load_resource(resource, annotation=annotation)
     eff_species = species or _infer_species(resource) or res_df.attrs.get("species")
+    warn_missing_cofactor_species(resource, eff_species, use_cofactors)
     cofactors = load_cofactors(eff_species) if (use_cofactors and eff_species is not None) else {}
     known = set(var_names)
     rows = [
@@ -266,7 +275,8 @@ def compare_conditions(
     all_s, all_t = np.repeat(np.arange(n_ct), n_ct), np.tile(np.arange(n_ct), n_ct)
     eps = 1.0 / n_equal  # detection limit
     n_mat = np.asarray(sizes, dtype=np.float64)
-    glob_n_by_gene = np.rint((props * n_mat[:, :, None]).sum(axis=(0, 1)))
+    n_expr_ct_gene = np.rint((props * n_mat[:, :, None]).sum(axis=0))
+    glob_n_by_gene = n_expr_ct_gene.sum(axis=0)
     ct_min_expr = adaptive_min_cells(n_mat.sum(axis=0), min_expr_cells)
 
     records, row_ids = [], []
@@ -274,6 +284,10 @@ def compare_conditions(
         l_ids = [gene_to_idx[g] for g in row.ligand_subunits]
         r_ids = [gene_to_idx[g] for g in row.receptor_subunits]
         if not global_subunit_expr_ok(glob_n_by_gene, l_ids, r_ids, min_expr_cells):
+            continue
+        if not complex_coexpr_ok(n_expr_ct_gene, l_ids, ct_min_expr) or not complex_coexpr_ok(
+            n_expr_ct_gene, r_ids, ct_min_expr
+        ):
             continue
         if cofactors:
             cf_l_pool = cofactor_factor(
@@ -371,14 +385,27 @@ def compare_conditions(
         pathway["delta_cdf"] = pathway["scseq_cdf_b"] - pathway["scseq_cdf_a"]
         pathway["delta_spec"] = pathway["natmi_spec_b"] - pathway["natmi_spec_a"]
 
-    if donor_key is not None:
-        donor = adata.obs[donor_key].astype(str).to_numpy()
-        donors = [sorted(set(donor[m & adata.obs[donor_key].notna().to_numpy()])) for m in in_cond]
+    if donor_key is not None or pseudo_replicates is not None:
+        if donor_key is not None:
+            donor = adata.obs[donor_key].astype(str).to_numpy()
+            valid_d = adata.obs[donor_key].notna().to_numpy()
+            donors = [sorted(set(donor[m & valid_d])) for m in in_cond]
+        else:
+            warnings.warn(
+                f"Using {pseudo_replicates} random pseudo-replicates per condition × cell type; "
+                "p-values reflect within-sample variability rather than biological replicates.",
+                UserWarning,
+                stacklevel=2,
+            )
+            gk = np.where(in_cond[0], "a|", np.where(in_cond[1], "b|", "o|")) + labels
+            donor = assign_pseudo_replicates(gk, int(pseudo_replicates), seed=seed)
+            donors = [sorted(set(donor[m])) for m in in_cond]
         donor_means = np.full((len(donors[0]) + len(donors[1]), n_ct, len(genes)), np.nan)
+        eff_min = min_cells if donor_key is not None else max(2, min_cells // int(pseudo_replicates))
         for d, (k, name) in enumerate((k, x) for k in range(2) for x in donors[k]):
             for c, idx in enumerate(cells[k]):
                 idx = idx[donor[idx] == name]
-                if len(idx) >= min_cells:
+                if len(idx) >= eff_min:
                     donor_means[d, c] = np.asarray(X[idx].mean(axis=0)).ravel()
         d_lig, d_rec = lr_expression(donor_means, rows, gene_to_idx, cofactors, complex_policy)
         ids = np.concatenate(row_ids)

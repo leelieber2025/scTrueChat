@@ -17,11 +17,13 @@ from ._expression import (
     adaptive_min_cells,
     aggregate_complex,
     cofactor_factor,
+    complex_coexpr_ok,
     global_subunit_expr_ok,
     lr_expression,
     rank_pct,
     resolve_expression_matrix,
     v3b_side_score,
+    warn_missing_cofactor_species,
 )
 from ._pathway import aggregate_pathways, signaling_roles
 from ._spatial import auto_spatial_ranges, sample_labels, spatial_proximity_matrix
@@ -266,6 +268,7 @@ def communicate(
 
     res_df = load_resource(resource, annotation=annotation)
     eff_species = species or _infer_species(resource) or res_df.attrs.get("species")
+    warn_missing_cofactor_species(resource, eff_species, use_cofactors)
     cofactors = load_cofactors(eff_species) if (use_cofactors and eff_species is not None) else {}
 
     X, var_names, input_norm = resolve_expression_matrix(
@@ -382,7 +385,8 @@ def communicate(
     obs_for_perms: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
     kept_rows = []
 
-    glob_n_by_gene = np.rint((gene_props * ct_n_cells[:, None]).sum(axis=0))
+    n_expr_ct_gene = np.rint(gene_props * ct_n_cells[:, None])
+    glob_n_by_gene = n_expr_ct_gene.sum(axis=0)
     ct_min_expr = adaptive_min_cells(ct_n_cells, min_expr_cells)
 
     for row in valid_rows:
@@ -404,6 +408,10 @@ def communicate(
         l_prop = gene_props[:, l_ids].min(axis=1)
         r_prop = gene_props[:, r_ids].min(axis=1)
         if not global_subunit_expr_ok(glob_n_by_gene, l_ids, r_ids, min_expr_cells):
+            continue
+        if not complex_coexpr_ok(n_expr_ct_gene, l_ids, ct_min_expr) or not complex_coexpr_ok(
+            n_expr_ct_gene, r_ids, ct_min_expr
+        ):
             continue
         l_n_expr = np.rint(gene_props[:, l_ids].max(axis=1) * ct_n_cells)
         r_n_expr = np.rint(gene_props[:, r_ids].max(axis=1) * ct_n_cells)

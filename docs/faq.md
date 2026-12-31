@@ -5,8 +5,10 @@
 `scTrueChat` accepts either raw counts or log-normalized expression:
 
 - If `adata.layers["counts"]` contains non-negative integer counts (or if
-  `adata.X` contains raw integer counts with `max > 50`), `scTrueChat`
-  automatically applies library-size normalization (`1e4`) and `log1p`.
+  `adata.X` contains raw integer counts with `max >= 2` or `max_row_sum > 10`),
+  `scTrueChat` automatically applies library-size normalization (`1e4`) and
+  `log1p`. You can override auto-detection explicitly with
+  `input="counts"` or `input="lognorm"`.
 - If `adata.X` (or the specified `layer` / `adata.raw`) is already
   log-normalized, it is detected and used directly without double-logging.
 - A warning is emitted if the matrix contains negative (scaled/z-scored) values
@@ -31,7 +33,9 @@ can saturate; use `pathway_method="cellchat_sum"` (or `"sum"`) in that setting.
 Pass `sample_key="<section_column>"` to `stc.tl.communicate` and
 `stc.tl.spatial_local_scores`. Neighbor graphs and random-mixing baselines are
 then computed within each section so overlapping coordinates from different
-sections are never treated as neighbors.
+sections are never treated as neighbors. Note that for very rare cell types
+($< 15$ cells), self-proximity weights under random mixing are mildly attenuated
+below $0.5$ due to sparse local neighborhoods and the nonlinear $E/(1+E)$ transform.
 
 ## When should I pass `donor_key` or `downstream` to `compare_conditions`?
 

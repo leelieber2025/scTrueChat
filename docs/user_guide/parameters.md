@@ -4,7 +4,9 @@
 
 - `groupby`: column in `adata.obs` with cell-type labels.
 - `resource`: `"sctruechat_human"` (default), `"sctruechat_mouse"`, `"cellchat_human"`, `"cellchat_mouse"`, `"liana:<name>"`, or a custom DataFrame.
+- `input`: expression matrix mode: `"auto"` (default: auto-detect raw integer counts vs. log-normalized), `"counts"`, or `"lognorm"`.
 - `expr_prop`: minimum fraction of expressing cells per subunit (default `0.0`, no upper-tail truncation).
+- `min_expr_cells`: global per-subunit expressing-cell floor and cap on the adaptive per-cluster floor `min(min_expr_cells, max(2, ceil(0.05 * n_c)))` (default `5`), rejecting single-cell noise while preserving low-proportion receptors in small clusters.
 - `min_cells`: minimum cells per cell type (default `5`).
 - `complex_policy`: multi-subunit aggregation: `"min"` (default), `"gmean"`, or `"mean"`.
 - `use_cofactors`: whether to apply CellChatDB v2 agonist/antagonist/co-receptor modulation (default `True`).
@@ -25,8 +27,9 @@
 
 ## `stc.tl.compare_conditions`
 
-- `donor_key`: optional donor column for pseudobulk tests + BH FDR.
-- `downstream`: optional receiver-side differential pathway activity via `decoupler` (`"progeny"`, `"cytosig"`, or a custom `source`/`target`/`weight` DataFrame). Adds `downstream_score`, `downstream_pvalue`, `downstream_fdr`, and `evidence_tier`.
+- `donor_key`: optional donor column for pseudobulk tests (`ttest_rel` when $\ge 3$ paired donors, else Welch `ttest_ind`) + BH FDR.
+- `pseudo_replicates`: optional integer (e.g. `3`) for pooled or single-sample cohorts without `donor_key`; randomly partitions each condition × cell type into `pseudo_replicates` balanced splits for within-sample pseudobulk testing (with a warning).
+- `downstream`: optional receiver-side differential pathway activity via `decoupler` (`"progeny"`, `"cytosig"`, or a custom `source`/`target`/`weight` DataFrame). Adds `downstream_score`, `downstream_pvalue`, `downstream_fdr`, and `evidence_tier` (`"supported"` requires donor-level downstream testing; capped at `"suggestive"` without biological replicates).
 - `downstream_tmin`: minimum target genes per pathway for `decoupler` (default `5`).
 - `expr_prop`: minimum fraction of expressing cells, to be met in at least one condition (default `0.0`).
 - `min_cells`: minimum cells per cell type and condition (default `5`); below it, the cell type counts as absent in that condition and a warning names it.
@@ -35,6 +38,12 @@
 ## `stc.tl.compare_multi_conditions`
 
 - `conditions`: ordered list of `>= 2` condition labels in `adata.obs[condition_key]` (defaults to all sorted unique labels). Scores every condition against one shared pooled reference.
+
+## `stc.tl.compare_timecourse`
+
+- `time_key`, `group_key`, `control`, `treated`: factorial timecourse columns and arm labels.
+- `timepoints`: ordered timepoint labels (defaults to Categorical order or natural sort such as `D1, D2, D10`).
+- `donor_key` / `pseudo_replicates`: computes full-cell replicate pathway scores on the shared pooled reference (missing cell types are `NaN`), per-timepoint SEM/p-value/BH-FDR, and a two-way `time × treatment` interaction test (`interaction_pvalue`, `interaction_fdr`).
 
 ## Spatial data
 

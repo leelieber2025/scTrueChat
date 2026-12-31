@@ -255,6 +255,50 @@ def global_subunit_expr_ok(
     )
 
 
+def complex_coexpr_ok(
+    n_expr_ct_gene: np.ndarray,
+    ids: list[int],
+    ct_min_expr: np.ndarray,
+) -> bool:
+    """Return True iff a multi-subunit complex is co-expressed in >= 1 cell type above threshold."""
+    if len(ids) <= 1:
+        return True
+    return bool((n_expr_ct_gene[:, ids] >= ct_min_expr[:, None]).all(axis=1).any())
+
+
+def warn_missing_cofactor_species(
+    resource: str | pd.DataFrame,
+    eff_species: str | None,
+    use_cofactors: bool,
+) -> None:
+    """Warn when a custom/concatenated resource DataFrame lacks species metadata for cofactors."""
+    if use_cofactors and eff_species is None and isinstance(resource, pd.DataFrame):
+        warnings.warn(
+            "Custom resource DataFrame has no species metadata; cofactor modulation is disabled. "
+            "Pass species='human' or species='mouse' to enable CellChatDB v2 cofactors.",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
+def assign_pseudo_replicates(
+    group_keys: np.ndarray,
+    k: int,
+    seed: int = 1337,
+) -> np.ndarray:
+    """Randomly partition each group (e.g. condition × cell_type) into ``k`` balanced pseudo-replicates."""
+    if k < 2:
+        raise ValueError(f"pseudo_replicates must be >= 2, got {k}.")
+    rng = np.random.default_rng(seed)
+    out = np.empty(len(group_keys), dtype=object)
+    for key in pd.unique(group_keys):
+        idx = np.flatnonzero(group_keys == key)
+        perm = rng.permutation(idx)
+        for j, sub_idx in enumerate(np.array_split(perm, k)):
+            out[sub_idx] = f"pseudo_{j}"
+    return out
+
+
 def v3b_side_ref(
     means: np.ndarray,
     ids: list[int],

@@ -13,6 +13,7 @@ from ..db._resource import _infer_species
 from ._diff import _subsampled_means
 from ._expression import (
     adaptive_min_cells,
+    complex_coexpr_ok,
     global_subunit_expr_ok,
     lr_expression,
     rank_pct,
@@ -20,6 +21,7 @@ from ._expression import (
     round_significant,
     v3b_side_ref,
     v3b_side_score,
+    warn_missing_cofactor_species,
 )
 from ._expression import (
     cofactor_factor as _cofactor_factor,
@@ -94,6 +96,7 @@ def compare_multi_conditions(
 
     res_df = load_resource(resource, annotation=annotation)
     eff_species = species or _infer_species(resource) or res_df.attrs.get("species")
+    warn_missing_cofactor_species(resource, eff_species, use_cofactors)
     cofactors = load_cofactors(eff_species) if (use_cofactors and eff_species is not None) else {}
 
     X_all, var_names, _ = resolve_expression_matrix(
@@ -182,7 +185,8 @@ def compare_multi_conditions(
     src_idx = np.repeat(np.arange(n_ct), n_ct)
     tgt_idx = np.tile(np.arange(n_ct), n_ct)
 
-    glob_n_by_gene = np.rint((props * sizes[:, :, None]).sum(axis=(0, 1)))
+    n_expr_ct_gene = np.rint((props * sizes[:, :, None]).sum(axis=0))
+    glob_n_by_gene = n_expr_ct_gene.sum(axis=0)
     ct_min_expr = adaptive_min_cells(sizes.sum(axis=0), min_expr_cells)
 
     per_cond_records: dict[str, list[pd.DataFrame]] = {c: [] for c in cond_list}
@@ -190,6 +194,10 @@ def compare_multi_conditions(
         l_ids = [gene_to_idx[g] for g in row.ligand_subunits]
         r_ids = [gene_to_idx[g] for g in row.receptor_subunits]
         if not global_subunit_expr_ok(glob_n_by_gene, l_ids, r_ids, min_expr_cells):
+            continue
+        if not complex_coexpr_ok(n_expr_ct_gene, l_ids, ct_min_expr) or not complex_coexpr_ok(
+            n_expr_ct_gene, r_ids, ct_min_expr
+        ):
             continue
         if cofactors:
             cf_l_pool = _cofactor_factor(

@@ -212,3 +212,115 @@ def test_timecourse_plots_and_vector_export(tmp_path):
 
     for fig in figs:
         plt.close(fig)
+
+
+def test_timecourse_missing_celltype_and_small_donor_and_empty_tp():
+    """Regression tests for [12] missing cell type, [13] 5-cell donor, [14] natural sort & empty tp."""
+    adata = _make_timecourse_adata(with_donors=True)
+
+    # [12] Dropping Fibro only in t1 Treated must warn, tag composition, and not create false hits
+    drop_mask = (
+        (adata.obs["cell_type"] == "Fibro")
+        & (adata.obs["group"] == "Treated")
+        & (adata.obs["timepoint"] == "t1")
+    )
+    with pytest.warns(UserWarning, match="asymmetric cell-type composition"):
+        res_asym = stc.tl.compare_timecourse(
+            adata[~drop_mask].copy(),
+            groupby="cell_type",
+            time_key="timepoint",
+            group_key="group",
+            control="Ctrl",
+            treated="Treated",
+            timepoints=["t0", "t1", "t2"],
+            donor_key="donor",
+            input="lognorm",
+            n_draws=3,
+        )
+    assert "composition" in res_asym["pathway"].columns
+    assert "control_only" in set(res_asym["pathway"]["composition"])
+    assert "interaction_pvalue" in res_asym["pathway_summary"].columns
+
+    # [13] Shrinking one t0 Ctrl donor to 5 cells/ct must NOT inflate t1/t2 SEM or destroy p-values
+    res_full = stc.tl.compare_timecourse(
+        adata,
+        groupby="cell_type",
+        time_key="timepoint",
+        group_key="group",
+        control="Ctrl",
+        treated="Treated",
+        timepoints=["t0", "t1", "t2"],
+        donor_key="donor",
+        input="lognorm",
+        n_draws=3,
+    )
+    ord_c = adata.obs.groupby(["timepoint", "group", "donor", "cell_type"]).cumcount()
+    shrink = (
+        (adata.obs["timepoint"] == "t0")
+        & (adata.obs["group"] == "Ctrl")
+        & (adata.obs["donor"] == "D1")
+        & (ord_c >= 5)
+    )
+    res_shrunk = stc.tl.compare_timecourse(
+        adata[~shrink].copy(),
+        groupby="cell_type",
+        time_key="timepoint",
+        group_key="group",
+        control="Ctrl",
+        treated="Treated",
+        timepoints=["t0", "t1", "t2"],
+        donor_key="donor",
+        input="lognorm",
+        n_draws=3,
+    )
+    p_full = float(
+        res_full["pathway_summary"]
+        .query("pathway_name == 'TNF' and timepoint == 't1'")["pvalue"]
+        .iloc[0]
+    )
+    p_shrunk = float(
+        res_shrunk["pathway_summary"]
+        .query("pathway_name == 'TNF' and timepoint == 't1'")["pvalue"]
+        .iloc[0]
+    )
+    assert np.isclose(p_full, p_shrunk, atol=1e-2)
+
+    # [14a] Natural sort order for D2, D10, D1 -> D1, D2, D10
+    ad_nat = adata.copy()
+    ad_nat.obs["timepoint"] = ad_nat.obs["timepoint"].map({"t0": "D2", "t1": "D10", "t2": "D1"})
+    res_nat = stc.tl.compare_timecourse(
+        ad_nat,
+        groupby="cell_type",
+        time_key="timepoint",
+        group_key="group",
+        control="Ctrl",
+        treated="Treated",
+        input="lognorm",
+        n_draws=2,
+    )
+    assert res_nat["meta"]["timepoints"] == ["D1", "D2", "D10"]
+
+    # [14b] Empty timepoint in timepoint_diff_network draws cleanly without ValueError
+    res_empty = {**res_full, "pathway": res_full["pathway"].copy()}
+    res_empty["pathway"].loc[res_empty["pathway"]["timepoint"] == "t0", "delta_score"] = 0.0
+    fig = stc.pl.timepoint_diff_network(res_empty, pathway="TNF", kind="circle")
+    assert isinstance(fig, plt.Figure)
+    plt.close(fig)
+
+    # Pseudo-replicates mode for pooled samples without donor_key
+    with pytest.warns(UserWarning, match="pseudo-replicates"):
+        res_pr = stc.tl.compare_timecourse(
+            adata,
+            groupby="cell_type",
+            time_key="timepoint",
+            group_key="group",
+            control="Ctrl",
+            treated="Treated",
+            pseudo_replicates=3,
+            input="lognorm",
+            n_draws=2,
+        )
+    assert res_pr["meta"]["replicate_type"] == "pseudo"
+    assert "pvalue" in res_pr["pathway_summary"].columns
+    assert "interaction_pvalue" in res_pr["pathway_summary"].columns
+

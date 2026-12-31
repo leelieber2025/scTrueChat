@@ -612,9 +612,13 @@ def timepoint_diff_network(
     # kind == "circle": shared node layout, shared max_w and max_strength
     colors = get_palette(cells, palette)
     cond = current_style().cond
-    edges_map = {
-        tp: edge_table(df.loc[df["timepoint"] == tp], "delta_score", top_edges) for tp in timepoints
-    }
+    edges_map: dict[str, pd.DataFrame] = {}
+    for tp in timepoints:
+        sub_tp = df.loc[df["timepoint"] == tp]
+        if sub_tp.empty or float(sub_tp["delta_score"].abs().max()) == 0.0:
+            edges_map[tp] = pd.DataFrame(columns=["source", "target", "weight"])
+        else:
+            edges_map[tp] = edge_table(sub_tp, "delta_score", top_edges)
     strength_map = {
         tp: mats[tp].abs().sum(axis=1) + mats[tp].abs().sum(axis=0) for tp in timepoints
     }
@@ -648,6 +652,11 @@ def timepoint_diff_network(
             max_w=max_w,
             max_strength=max_strength,
         )
+        if e.empty:
+            ax.text(
+                0.5, 0.5, "No differential\nsignal", transform=ax.transAxes,
+                ha="center", va="center", fontsize=8, color=MUTED,
+            )
     fig.suptitle(header, fontsize=10, y=0.98)
     fig.tight_layout(rect=(0.0, 0.0, 0.92, 0.94))
     return fig
