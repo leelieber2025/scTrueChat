@@ -1,6 +1,8 @@
 # scTrueChat
 
-[![Python versions](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](https://github.com/leelieber2025/scTrueChat)
+[![PyPI version](https://img.shields.io/pypi/v/sctruechat.svg)](https://pypi.org/project/sctruechat/)
+[![PyPI downloads](https://img.shields.io/pepy/dt/sctruechat.svg?label=PyPI%20downloads)](https://pepy.tech/project/sctruechat)
+[![Python versions](https://img.shields.io/pypi/pyversions/sctruechat.svg)](https://pypi.org/project/sctruechat/)
 [![Documentation Status](https://readthedocs.org/projects/sctruechat/badge/?version=latest)](https://sctruechat.readthedocs.io/en/latest/?badge=latest)
 [![CI](https://github.com/leelieber2025/scTrueChat/actions/workflows/tests.yml/badge.svg)](https://github.com/leelieber2025/scTrueChat/actions/workflows/tests.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -27,8 +29,8 @@ Full documentation: **[sctruechat.readthedocs.io](https://sctruechat.readthedocs
 Requires Python 3.10+ and log-normalized expression in `adata.X` (or a `layer`).
 
 ```bash
-pip install "git+https://github.com/leelieber2025/scTrueChat.git"
-# Optional extras: [plot] (chord diagrams), [downstream] (decoupler)
+pip install sctruechat
+# Optional extras: pip install "sctruechat[plot,downstream]"
 ```
 
 ## Quickstart
