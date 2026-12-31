@@ -140,6 +140,7 @@ def compute_differential_downstream(
     downstream: str | pd.DataFrame = "progeny",
     *,
     donor_key: str | None = None,
+    paired: bool | str = "auto",
     layer: str | None = None,
     use_raw: bool = False,
     input: str = "auto",
@@ -216,7 +217,10 @@ def compute_differential_downstream(
                 sub_a = meta_df[(meta_df["target"] == ct) & (meta_df["cond"] == "a")]
                 sub_b = meta_df[(meta_df["target"] == ct) & (meta_df["cond"] == "b")]
                 shared_d = sorted(set(sub_a["donor"]) & set(sub_b["donor"]))
-                if len(shared_d) >= 3:
+                use_paired = (paired is True) or (paired == "auto" and len(shared_d) >= 3)
+                if use_paired:
+                    if len(shared_d) < 3:
+                        continue
                     ia = sub_a.set_index("donor").loc[shared_d].index
                     idx_a = [sub_a[sub_a["donor"] == d].index[0] for d in ia]
                     idx_b = [sub_b[sub_b["donor"] == d].index[0] for d in ia]

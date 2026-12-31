@@ -102,7 +102,7 @@ def test_pseudo_replicates_unpaired():
     assert (lr["test_method"] == "welch_t").any()
 
 
-def test_pseudo_label_permutation():
+def test_donor_label_renaming_invariance():
     """Renaming donor labels does not change two-sided p-values or FDR."""
     rng = np.random.default_rng(11)
     a1, a2 = _mini_adata(40, seed=3), _mini_adata(40, seed=4)

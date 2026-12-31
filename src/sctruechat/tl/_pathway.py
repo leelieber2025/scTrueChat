@@ -105,6 +105,29 @@ def aggregate_pathways(
     return out
 
 
+def aggregate_donor_values(values: np.ndarray, method: str) -> np.ndarray:
+    """Aggregate a ``(n_lr, n_donors)`` matrix into a ``(n_donors,)`` pathway vector.
+
+    Preserves ``NaN`` for donors where all LR entries are ``NaN``.
+    """
+    arr = np.asarray(values, dtype=np.float64)
+    if arr.ndim == 1:
+        arr = arr[None, :]
+    valid = np.isfinite(arr)
+    missing = ~valid.any(axis=0)
+    if method in {"sum", "cellchat_sum"}:
+        res = np.nansum(arr, axis=0)
+    elif method == "mean":
+        res = np.divide(np.nansum(arr, axis=0), np.maximum(valid.sum(axis=0), 1))
+    elif method == "max":
+        res = np.max(np.where(valid, arr, -np.inf), axis=0)
+    elif method == "noisy_or":
+        res = 1.0 - np.prod(1.0 - np.where(valid, np.clip(arr, 0.0, 1.0), 0.0), axis=0)
+    else:
+        raise ValueError(f"Unknown pathway aggregation method {method!r}.")
+    return np.where(missing, np.nan, res)
+
+
 def signaling_roles(
     pw_res: pd.DataFrame | ad.AnnData,
     *,

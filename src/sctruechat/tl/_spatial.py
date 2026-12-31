@@ -237,12 +237,20 @@ def spatial_local_scores(
 
     coords = np.asarray(adata.obsm[spatial_key], dtype=np.float64)
     samples = sample_labels(adata, sample_key)
+    eff_radius: float | dict[int, float]
     if radius is None:
-        c_r, s_r = auto_spatial_ranges(coords, samples)
         ann = str(row["annotation"])
-        radius = c_r if ann in {"Cell-Cell Contact", "ECM-Receptor"} else s_r
+        is_contact = ann in {"Cell-Cell Contact", "ECM-Receptor"}
+        if sample_key is not None and len(np.unique(samples)) > 1:
+            per_sec = auto_spatial_ranges_per_section(coords, samples)
+            eff_radius = {k: v[0] if is_contact else v[1] for k, v in per_sec.items()}
+        else:
+            c_r, s_r = auto_spatial_ranges(coords, samples)
+            eff_radius = c_r if is_contact else s_r
+    else:
+        eff_radius = float(radius)
 
-    K = build_spatial_kernel(coords, float(radius), samples=samples, include_self=include_self)
+    K = build_spatial_kernel(coords, eff_radius, samples=samples, include_self=include_self)
     row_sum = np.asarray(K.sum(axis=1)).ravel()
     inv_row = np.where(row_sum > 0, 1.0 / np.maximum(row_sum, 1e-12), 0.0)
     W = sp.diags(inv_row) @ K

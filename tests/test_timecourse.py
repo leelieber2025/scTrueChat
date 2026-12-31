@@ -421,9 +421,57 @@ def test_timecourse_donor_mean_max_and_repeated_interaction_and_global_shared():
         input="lognorm",
         n_draws=2,
     )
-    assert {"n_edges", "mean_edge_strength"}.issubset(res_sum["pathway_summary"].columns)
+    assert {"n_edges", "mean_edge_control", "mean_edge_treated", "delta_mean_edge"}.issubset(
+        res_sum["pathway_summary"].columns
+    )
     assert res_mean["pathway_summary"]["pvalue"].notna().any()
     assert res_max["pathway_summary"]["pvalue"].notna().any()
+
+
+def test_timecourse_donor_celltype_without_lr_edges_and_exact_donor_agg():
+    """Cell type passing min_cells with 0 LR edges must not crash; donor agg matches exact values."""
+    from sctruechat.tl._pathway import aggregate_donor_values
+
+    # Exact verification of shared donor pathway aggregator
+    vals = np.array([[0.2, np.nan], [0.4, np.nan], [0.6, np.nan]])
+    assert np.isclose(aggregate_donor_values(vals, "sum")[0], 1.2)
+    assert np.isclose(aggregate_donor_values(vals, "mean")[0], 0.4)
+    assert np.isclose(aggregate_donor_values(vals, "max")[0], 0.6)
+    assert np.isclose(aggregate_donor_values(vals, "noisy_or")[0], 1.0 - 0.8 * 0.6 * 0.4)
+    assert np.isnan(aggregate_donor_values(vals, "mean")[1])
+
+    # Add an Erythrocyte cluster with 0 expression of all LR genes -> must not KeyError
+    adata = _make_timecourse_adata(with_donors=True)
+    n_ery = 12
+    ery_rows, ery_obs = [], []
+    for tp in ("t0", "t1", "t2"):
+        for grp in ("Ctrl", "Treated"):
+            for donor in ("D1", "D2", "D3"):
+                X_e = np.zeros((n_ery, adata.n_vars), dtype=np.float32)
+                X_e[:, -10:] = 1.0  # background only, zero LR genes
+                ery_rows.append(X_e)
+                ery_obs.extend(
+                    [{"cell_type": "Erythrocyte", "timepoint": tp, "group": grp, "donor": donor}] * n_ery
+                )
+    ad_ery = ad.AnnData(
+        X=np.vstack(ery_rows), obs=pd.DataFrame(ery_obs), var=adata.var.copy()
+    )
+    combined = ad.concat([adata, ad_ery])
+    combined.obs_names_make_unique()
+    res = stc.tl.compare_timecourse(
+        combined,
+        "cell_type",
+        "timepoint",
+        "group",
+        "Ctrl",
+        "Treated",
+        donor_key="donor",
+        input="lognorm",
+        n_draws=2,
+    )
+    assert "Erythrocyte" in res["meta"]["cell_types"]
+    assert res["pathway_summary"]["pvalue"].notna().any()
+
 
 
 

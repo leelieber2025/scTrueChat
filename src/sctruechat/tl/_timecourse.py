@@ -197,6 +197,7 @@ def _compute_donor_stats_fast(
     min_cells_donor: int,
     min_expr_cells: int,
     pathway_method: str,
+    edge_scope: str = "within_timepoint",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Compute full-cell donor pathway scores on the shared pooled reference (no downsampling).
 
@@ -314,6 +315,9 @@ def _compute_donor_stats_fast(
                 stacklevel=3,
             )
         testable_cts_by_tp[tp] = ok_cts
+    if edge_scope == "global_shared" and testable_cts_by_tp:
+        g_test = set.intersection(*testable_cts_by_tp.values())
+        testable_cts_by_tp = {tp: set(g_test) for tp in timepoints}
 
     # Map each pathway to its donor-testable shared (source_idx, target_idx) pairs per timepoint
     pw_shared_edges: dict[tuple[str, str], np.ndarray] = {}
@@ -474,14 +478,20 @@ def _compute_donor_stats_fast(
                 a_v = np.log1p(c_s.loc[shared].to_numpy(dtype=float))
                 b_v = np.log1p(t_s.loc[shared].to_numpy(dtype=float))
                 pval = 1.0 if np.isclose(a_v, b_v).all() else float(ttest_rel(b_v, a_v).pvalue)
-            elif len(c_s) >= 2 and len(t_s) >= 2:
-                a_v = np.log1p(c_s.to_numpy(dtype=float))
-                b_v = np.log1p(t_s.to_numpy(dtype=float))
-                pval = (
-                    1.0
-                    if np.ptp(np.concatenate([a_v, b_v])) <= 1e-12
-                    else float(ttest_ind(b_v, a_v, equal_var=False).pvalue)
-                )
+            else:
+                if 0 < len(shared) < 3:
+                    c_ind = c_s.drop(index=shared)
+                    t_ind = t_s.drop(index=shared)
+                else:
+                    c_ind, t_ind = c_s, t_s
+                if len(c_ind) >= 2 and len(t_ind) >= 2:
+                    a_v = np.log1p(c_ind.to_numpy(dtype=float))
+                    b_v = np.log1p(t_ind.to_numpy(dtype=float))
+                    pval = (
+                        1.0
+                        if np.ptp(np.concatenate([a_v, b_v])) <= 1e-12
+                        else float(ttest_ind(b_v, a_v, equal_var=False).pvalue)
+                    )
             pw_stats_rows.append(
                 {
                     "timepoint": tp,
@@ -800,7 +810,10 @@ def compare_timecourse(
         .reset_index()
     )
     pw_sum["delta_score"] = pw_sum["score_treated"] - pw_sum["score_control"]
-    pw_sum["mean_edge_strength"] = pw_sum["delta_score"] / np.maximum(pw_sum["n_edges"], 1)
+    n_e = np.maximum(pw_sum["n_edges"], 1)
+    pw_sum["mean_edge_control"] = pw_sum["score_control"] / n_e
+    pw_sum["mean_edge_treated"] = pw_sum["score_treated"] / n_e
+    pw_sum["delta_mean_edge"] = pw_sum["mean_edge_treated"] - pw_sum["mean_edge_control"]
     pw_sum["log2fc_score"] = np.log2(
         (pw_sum["score_treated"] + _LOG2FC_EPS) / (pw_sum["score_control"] + _LOG2FC_EPS)
     )
@@ -877,7 +890,8 @@ def compare_timecourse(
         df.sort_values("_tp_ord", kind="mergesort", inplace=True, ignore_index=True)
         df.drop(columns=["_tp_ord"], inplace=True)
 
-    cells = sorted(set(pw_df["source"]).union(pw_df["target"]))
+    # Use the full min_cells-passing cell-type universe (never crashes if a cell type has 0 LR edges)
+    cells = sorted(set().union(*present_cts.values()))
     has_donors = False
     if donor_key is not None or pseudo_replicates is not None:
         if donor_key is not None:
@@ -924,6 +938,7 @@ def compare_timecourse(
             min_cells_donor=min_c_d,
             min_expr_cells=min_expr_cells,
             pathway_method=pathway_method,
+            edge_scope=edge_scope,
         )
         has_donors = "sem_control" in pw_sum.columns
 

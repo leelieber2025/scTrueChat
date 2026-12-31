@@ -24,7 +24,7 @@ from ._expression import (
     v3b_side_score,
     warn_missing_cofactor_species,
 )
-from ._pathway import aggregate_pathways
+from ._pathway import aggregate_donor_values, aggregate_pathways
 from ._score import _compute_group_stats
 
 
@@ -512,15 +512,14 @@ def compare_conditions(
                 values[m_rows] = np.where(ok_m, sc_m, np.nan)
         lr = _add_donor_stats(lr, values, *donors, paired=eff_paired)
         if pathway is not None:
-            agg_fn = "sum" if test_metric == "natmi_spec" else "mean"
-            per_pw = (
-                lr[pw_keys]
-                .join(pd.DataFrame(values))
-                .groupby(pw_keys, observed=True)
-                .agg(lambda col: np.nan if col.isna().all() else getattr(col, agg_fn)(skipna=True))
-            )
-            per_pw = per_pw.reindex(pd.MultiIndex.from_frame(pathway[pw_keys]))
-            pathway = _add_donor_stats(pathway, per_pw.to_numpy(), *donors, paired=eff_paired)
+            pw_agg_method = pathway_method if test_metric == "natmi_spec" else "mean"
+            pw_idx_map = lr.groupby(pw_keys, observed=True).indices
+            pw_vals = np.full((len(pathway), n_d_tot), np.nan, dtype=np.float64)
+            for p_i, key_tup in enumerate(zip(pathway["source"], pathway["target"], pathway["pathway_name"])):
+                row_pos = pw_idx_map.get(key_tup)
+                if row_pos is not None and len(row_pos) > 0:
+                    pw_vals[p_i] = aggregate_donor_values(values[row_pos], pw_agg_method)
+            pathway = _add_donor_stats(pathway, pw_vals, *donors, paired=eff_paired)
 
     result = {"lr": lr.sort_values("delta_spec", key=np.abs, ascending=False, ignore_index=True)}
     if pathway is not None:
@@ -538,6 +537,7 @@ def compare_conditions(
             condition_b=condition_b,
             downstream=downstream,
             donor_key=donor_key,
+            paired=paired,
             layer=layer,
             use_raw=use_raw,
             input=input,

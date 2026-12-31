@@ -379,7 +379,7 @@ def communicate(
                 )
                 for ct_i, ct in enumerate(cell_types):
                     idx_sc = np.flatnonzero(m_s & (labels == ct))
-                    if len(idx_sc) > 0:
+                    if len(idx_sc) >= min_cells:
                         sec_means[s_k, ct_i] = np.asarray(X[idx_sc].mean(axis=0)).ravel()
                         sec_present[s_k, ct_i] = True
 
@@ -607,6 +607,8 @@ def communicate(
             cols.append("pearson_resid")
         if spatial_key is not None:
             cols.extend(["spatial_weight", "spatial_score"])
+            if sample_key is not None and spatial_aggregation == "per_sample":
+                cols.extend(["n_samples_present", "n_samples_detected"])
         if n_perms > 0:
             cols.extend(["pvalue", "fdr"])
         out = pd.DataFrame(columns=cols)

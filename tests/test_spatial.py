@@ -231,3 +231,27 @@ def test_per_section_auto_radius_and_rigid_invariance():
         atol=1e-6,
     )
 
+    # spatial_local_scores also uses per-section auto radius (secB gets positive local scores)
+    local = stc.tl.spatial_local_scores(
+        adata, interaction="L1_R1", resource=res, spatial_key="spatial", sample_key="section", input="lognorm"
+    )
+    assert local.loc[adata.obs["section"].to_numpy() == "secB", "local_score"].max() > 0
+
+    # Empty per-sample spatial result preserves n_samples_present / n_samples_detected columns
+    ad_zero = adata.copy()
+    ad_zero.X = sp.csr_matrix(np.zeros(ad_zero.shape, dtype=np.float32))
+    empty_lr = stc.tl.communicate(
+        ad_zero,
+        groupby="ct",
+        resource=res,
+        spatial_key="spatial",
+        sample_key="section",
+        pathway_method=None,
+        input="lognorm",
+    )
+    assert empty_lr.empty
+    assert {"spatial_weight", "spatial_score", "n_samples_present", "n_samples_detected"}.issubset(
+        empty_lr.columns
+    )
+
+
