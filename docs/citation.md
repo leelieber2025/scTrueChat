@@ -7,7 +7,7 @@ If you use **scTrueChat** in published work, please cite:
   author = {Li, Zhao},
   title = {scTrueChat: Perturbation-calibrated cell-cell communication via orthogonal row-column normalization},
   url = {https://github.com/leelieber2025/scTrueChat},
-  version = {0.2.0}
+  version = {0.1.3}
 }
 ```
 

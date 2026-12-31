@@ -15,18 +15,10 @@ aggregation, differential comparison, spatial scoring, and cascade inference:
    $\varepsilon = 0.01 / n_{\text{ct}}$ (and strictly $0$ when all subunits are
    unexpressed). This rescues single-subunit scRNA-seq dropout instead of
    zeroing out the entire complex.
-3. **Cofactor and protein-abundance modulation, then row normalization**:
-   multiply by CellChat v2 cofactor factors
-   $(1 + \text{agonist}) / (1 + \text{antagonist})$ and, when `use_protein=True`
-   (default) on whole-transcriptome data with a bundled species model (currently
-   human CPTAC covering 303 ligand, receptor, and cofactor genes), multiply
-   covered subunits by $\exp(0.5 \cdot \mathrm{clip}(z_{\mathrm{prot}}, -3, 3))$
-   where $z_{\mathrm{prot}}$ is the cell-type protein abundance predicted from
-   20 global transcriptome programs. Uncovered genes, targeted panels
-   ($<50\%$ transcriptome overlap), and species without a bundled model use a
-   factor of $1.0$ (exact mRNA V3b). Finally, row-normalize across cell types
-   (or against the shared pooled reference in `compare_conditions` and
-   `compare_multi_conditions`).
+3. **Cofactor modulation & row normalization**: multiply by CellChat v2
+   cofactor factors $(1 + \text{agonist}) / (1 + \text{antagonist})$ and
+   row-normalize across cell types (or against the shared pooled reference in
+   `compare_conditions` / `compare_multi_conditions`).
 
 Alongside `natmi_spec`, `communicate` also reports two cell-count-invariant
 diagnostics:

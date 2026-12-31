@@ -71,7 +71,7 @@ Issues = "https://github.com/leelieber2025/scTrueChat/issues"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"sctruechat.db" = ["data/*.csv", "data/*.npz"]
+"sctruechat.db" = ["data/*.csv"]
 
 [tool.setuptools.dynamic]
 version = {attr = "sctruechat._version.__version__"}

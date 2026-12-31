@@ -12,8 +12,7 @@ transcriptomics.
 
 - **Ligand-receptor scoring (`stc.tl.communicate`)**: square-root-stabilized,
   soft-complex NATMI specificity at `expr_prop=0.0` with CellChatDB v2
-  cofactors and automatic whole-transcriptome protein-abundance modulation
-  (`use_protein=True`).
+  cofactors.
 - **Pathways, roles, and patterns**: `noisy_or` / `sum` pathway pooling,
   network centrality roles, and NMF signaling patterns.
 - **Differential and multi-condition analysis**: pooled-reference scoring at
