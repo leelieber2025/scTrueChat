@@ -6,7 +6,8 @@ analysis in single-cell and spatial transcriptomics.
 - **Ligand-receptor scoring (`stc.tl.communicate`)**: scores pairs with
   square-root-stabilized, soft-complex NATMI specificity (`natmi_spec`,
   default) at `expr_prop=0.0`, with CellChatDB v2 cofactors (decoy receptors
-  modeled as inhibitors) and cell-count-invariant column diagnostics
+  modeled as inhibitors), automatic whole-transcriptome protein-abundance
+  modulation (`use_protein=True`), and cell-count-invariant column diagnostics
   (`scseq_cdf`).
 - **Pathways, signaling roles, and patterns (`stc.tl.aggregate_pathways`, `signaling_roles`, `identify_patterns`)**:
   uses bundled human and mouse resources (`sctruechat_human` and
