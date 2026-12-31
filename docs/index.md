@@ -1,24 +1,26 @@
 # scTrueChat
 
-**scTrueChat** is a pure-Python **cell–cell communication (CCC)** framework for
-single-cell and spatial transcriptomics.
+**scTrueChat** is a pure-Python package for cell-cell communication (CCC)
+analysis in single-cell and spatial transcriptomics.
 
-- **Dropout-resilient specificity scoring (`stc.tl.communicate`)**: scores
-  ligand–receptor pairs with sqrt-stabilized, soft-complex NATMI specificity
-  (`natmi_spec`, default) at `expr_prop=0.0` with CellChatDB v2 cofactors
-  (decoy receptors act as inhibitors) and cell-count-invariant column
-  diagnostics (`scseq_cdf`).
-- **Pathway, role & pattern layers (`stc.tl.aggregate_pathways`, `signaling_roles`, `identify_patterns`)**:
-  bundled human and mouse resources (`sctruechat_human` / `sctruechat_mouse`)
-  with `noisy_or` / `sum` pathway pooling, centrality roles, and NMF patterns.
-- **Differential & multi-condition comparison (`stc.tl.compare_conditions`, `compare_multi_conditions`)**:
-  pooled-reference scoring at equal cell numbers, optional donor-level
-  pseudobulk FDR (`donor_key`), and optional receiver downstream activity
-  (`downstream="progeny"` / `"cytosig"` via `decoupler`).
-- **Spatial & 2-hop cascades (`spatial_key`, `stc.tl.infer_cascades`)**:
-  `cKDTree` spatial proximity weighting (2D/3D, multi-section `sample_key`),
-  local hotspot mapping, 2-hop paracrine cascades, and CellChat-style plots
-  (`stc.pl`).
+- **Ligand-receptor scoring (`stc.tl.communicate`)**: scores pairs with
+  square-root-stabilized, soft-complex NATMI specificity (`natmi_spec`,
+  default) at `expr_prop=0.0`, with CellChatDB v2 cofactors (decoy receptors
+  modeled as inhibitors) and cell-count-invariant column diagnostics
+  (`scseq_cdf`).
+- **Pathways, signaling roles, and patterns (`stc.tl.aggregate_pathways`, `signaling_roles`, `identify_patterns`)**:
+  uses bundled human and mouse resources (`sctruechat_human` and
+  `sctruechat_mouse`) for `noisy_or` or `sum` pathway pooling, network
+  centrality roles, and NMF signaling patterns.
+- **Differential and multi-condition analysis (`stc.tl.compare_conditions`, `compare_multi_conditions`)**:
+  scores conditions on a shared pooled reference with equal cell counts per
+  cell type, optional donor-level pseudobulk FDR (`donor_key`), and optional
+  receiver downstream activity (`downstream="progeny"` or `"cytosig"` via
+  `decoupler`).
+- **Spatial proximity and two-hop cascades (`spatial_key`, `stc.tl.infer_cascades`)**:
+  `cKDTree` spatial proximity weighting (2D or 3D, with `sample_key` for
+  multi-section data), local hotspot mapping, two-hop paracrine cascade
+  inference, and CellChat-style plots (`stc.pl`).
 
 ```{toctree}
 :maxdepth: 2
