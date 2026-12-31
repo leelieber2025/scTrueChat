@@ -23,11 +23,15 @@ def subset(
     df: pd.DataFrame,
     *,
     pathways: str | list[str] | None = None,
-    sources: list[str] | None = None,
-    targets: list[str] | None = None,
+    sources: str | list[str] | None = None,
+    targets: str | list[str] | None = None,
 ) -> pd.DataFrame:
     if isinstance(pathways, str):
         pathways = [pathways]
+    if isinstance(sources, str):
+        sources = [sources]
+    if isinstance(targets, str):
+        targets = [targets]
     for col, keep in (("pathway_name", pathways), ("source", sources), ("target", targets)):
         if keep is not None:
             df = df[df[col].isin(keep)]
@@ -47,7 +51,14 @@ def edge_table(df: pd.DataFrame, value: str, top_edges: int | None = None) -> pd
     return edges if top_edges is None else edges.head(top_edges)
 
 
-def edge_matrix(df: pd.DataFrame, value: str, cells: list[str]) -> pd.DataFrame:
-    """Dense ``source x target`` matrix over all cell types."""
+def edge_matrix(
+    df: pd.DataFrame,
+    value: str,
+    cells: list[str],
+    *,
+    row_cells: list[str] | None = None,
+    col_cells: list[str] | None = None,
+) -> pd.DataFrame:
+    """Dense ``source x target`` matrix over the requested cell types."""
     mat = df.pivot_table(index="source", columns="target", values=value, aggfunc="sum")
-    return mat.reindex(index=cells, columns=cells).fillna(0.0)
+    return mat.reindex(index=row_cells or cells, columns=col_cells or cells).fillna(0.0)

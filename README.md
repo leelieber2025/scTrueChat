@@ -16,17 +16,19 @@
    - Also supports `cellchat_human`, `cellchat_mouse`, `liana:<name>`, custom DataFrames, and bundled perturbation-derived relay priors (`load_relay_prior`, 382 pairs).
 3. **Pathway Aggregation & Two-Condition Differential CCC (`stc.tl.aggregate_pathways`, `stc.tl.compare_conditions`)**:
    - Vectorized `noisy_or` (default, bounded in `[0, 1]`), `cellchat_sum`, `max`, and `mean` pathway pooling, plus `networkx`-based `signaling_roles` (Sender, Receiver, Mediator, Influencer).
-   - **Pooled-reference (`A + B`) normalization** handling condition-specific cell types safely and separating **Magnitude Shift** (`delta_cdf`, `log2fc_mean`, `log2fc_ligand`) from **Specificity Rewiring** (`delta_spec`), with optional **`donor_key` pseudobulk statistical testing** on `log1p(lr_means)` + BH FDR.
+   - **Pooled-reference (`A + B`) scoring at equal cell numbers**: sparse receptors are kept, and sequencing more cells does not look like more signaling. Separates **Magnitude Shift** (`delta_cdf`, `log2fc_mean`, `log2fc_ligand`) from **Specificity Rewiring** (`delta_spec`), with optional **`donor_key` pseudobulk statistical testing** on `log1p(lr_means)` + BH FDR.
 4. **Spatial Transcriptomics Support (`spatial_key="spatial"`, `stc.tl.spatial_local_scores`, `stc.pl.spatial_signal`)**:
    - $O(N \log N)$ truncated Gaussian spatial kernel via `scipy.spatial.cKDTree` with coordinate-scale-invariant auto ranges (`1.8×` 1-NN for `Cell-Cell Contact`/`ECM-Receptor`, `6.0×` 1-NN for `Secreted Signaling`) and abundance-invariant contact enrichment weights (`spatial_weight`, `spatial_ortho_score`).
    - Per-spot/cell local LR coupling scores and 2-panel tissue hotspot plots (`pl.spatial_signal`).
 5. **2-Hop Paracrine Cascade Inference (`stc.tl.infer_cascades`)**:
    - Decomposes signaling into `direct_score` (1-hop), `indirect_score` (2-hop), and `top_mediator` via **Mode A** (two-condition data-driven using pure ligand upregulation `log2fc_ligand`) or **Mode B** (single-condition perturbation relay prior).
 6. **CellChat-Style Visualizations (`stc.pl`)**:
+   - Color styles: `pl.set_style("nature" | "science" | "cell" | "cellchat")`.
    - Networks: `circle_plot`, `hierarchy_plot`, `chord_plot`, `chord_gene_plot`, `network_heatmap`; L-R pairs: `dotplot`, `contribution`.
    - Signaling roles: `signaling_roles_network`, `signaling_roles_heatmap`, `signaling_roles_scatter`.
-   - Two conditions: `compare_interactions`, `info_flow`, `diff_circle_plot`, `diff_heatmap`, `diff_dotplot`, `signaling_changes_scatter`.
-   - scTrueChat-specific: `rewiring_scatter`, `cascade_sankey`, `spatial_signal`.
+   - Two conditions: `compare_interactions`, `info_flow`, `compare_networks`, `diff_circle_plot`, `diff_heatmap`, `diff_dotplot`, `signaling_changes_scatter`.
+   - scTrueChat-specific: `rewiring_scatter`, `cascade_sankey`.
+   - Spatial: `spatial_cells`, `spatial_network`, `spatial_feature`, `spatial_coexpression`, `spatial_signal`.
 
 ## Positioning vs. Existing CCC Frameworks
 
@@ -64,7 +66,7 @@ lr_res = stc.tl.communicate(adata, groupby="cell_type", resource="sctruechat_hum
 pw_res = adata.uns["sctruechat"]["pathway_res"]
 roles = adata.uns["sctruechat"]["signaling_roles"]
 
-# 2. Two-condition differential communication (pooled reference + donor pseudobulk FDR)
+# 2. Two-condition differential communication (pooled reference, equal cell numbers, donor pseudobulk FDR)
 diff = stc.tl.compare_conditions(
     adata,
     groupby="cell_type",
@@ -98,6 +100,14 @@ stc.pl.diff_dotplot(diff["lr"], direction="up", **labels)
 stc.pl.signaling_changes_scatter(diff["pathway"], cell_type="CD4 T", **labels)
 stc.pl.rewiring_scatter(diff["pathway"])
 stc.pl.cascade_sankey(cascades, top_n=15)
+
+# Spatial data: coordinates in adata.obsm["spatial"]
+stc.tl.communicate(adata, groupby="cell_type", spatial_key="spatial")
+stc.pl.spatial_cells(adata, "cell_type")
+stc.pl.spatial_network(adata, pathway="CXCL")
+stc.pl.spatial_feature(adata, ["CXCL12", "CXCR4"])
+stc.pl.spatial_coexpression(adata, "CXCL12_CXCR4")
+stc.pl.spatial_signal(adata, "CXCL12_CXCR4", groupby="cell_type")
 ```
 
 ## Output Columns Summary
@@ -105,7 +115,7 @@ stc.pl.cascade_sankey(cascades, top_n=15)
 - **`lr_res`** (`stc.tl.communicate`): `source`, `target`, `interaction_name`, `pathway_name`, `ligand`, `receptor`, `annotation`, `ligand_mean`, `receptor_mean`, `ligand_prop`, `receptor_prop`, `ligand_spec`, `receptor_spec`, `ligand_cdf`, `receptor_cdf`, `lr_means`, `natmi_spec`, `scseq_cdf`, `ortho_score` (plus `pearson_resid` on `<500`-gene panels, and `pvalue`/`fdr` when `n_perms > 0`).
 - **`pathway_res`** (`stc.tl.aggregate_pathways`): `source`, `target`, `pathway_name`, `pathway_score`, `natmi_spec`, `scseq_cdf`, `n_interactions`.
 - **`signaling_roles`** (`stc.tl.signaling_roles`): `pathway_name`, `cell_type`, `sender`, `receiver`, `mediator`, `influencer` (and `*_norm`).
-- **`compare_conditions`**: `{"lr", "pathway"}` with `*_a`, `*_b`, `log2fc_mean`, `log2fc_ligand`, `delta_cdf`, `delta_spec`, `delta_ortho`/`delta_pathway` (plus `pvalue`, `fdr` when `donor_key` is provided).
+- **`compare_conditions`**: `{"lr", "pathway"}` with `*_a`, `*_b`, `log2fc_mean`, `log2fc_ligand`, `delta_cdf`, `delta_spec`, `delta_ortho`/`delta_pathway`, `detection_a/b`, `composition` (plus `pvalue`, `fdr` when `donor_key` is provided).
 - **`infer_cascades`**: `{"paths", "summary"}` with `direct_score`, `indirect_score`, `total_score`, `indirect_fraction`, `top_mediator`.
 
 ## Tutorials

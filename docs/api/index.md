@@ -22,7 +22,11 @@
 
 ## Plotting (`sctruechat.pl`)
 
+Plots with one panel take `ax` and return the `Axes`; plots with several panels, margins or a
+polar layout return the `Figure`.
+
 ```{eval-rst}
+.. autofunction:: sctruechat.pl.set_style
 .. autofunction:: sctruechat.pl.circle_plot
 .. autofunction:: sctruechat.pl.hierarchy_plot
 .. autofunction:: sctruechat.pl.chord_plot
@@ -35,11 +39,16 @@
 .. autofunction:: sctruechat.pl.signaling_roles_scatter
 .. autofunction:: sctruechat.pl.compare_interactions
 .. autofunction:: sctruechat.pl.info_flow
+.. autofunction:: sctruechat.pl.compare_networks
 .. autofunction:: sctruechat.pl.diff_circle_plot
 .. autofunction:: sctruechat.pl.diff_heatmap
 .. autofunction:: sctruechat.pl.diff_dotplot
 .. autofunction:: sctruechat.pl.signaling_changes_scatter
 .. autofunction:: sctruechat.pl.rewiring_scatter
 .. autofunction:: sctruechat.pl.cascade_sankey
+.. autofunction:: sctruechat.pl.spatial_cells
+.. autofunction:: sctruechat.pl.spatial_coexpression
+.. autofunction:: sctruechat.pl.spatial_feature
+.. autofunction:: sctruechat.pl.spatial_network
 .. autofunction:: sctruechat.pl.spatial_signal
 ```

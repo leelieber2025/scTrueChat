@@ -6,9 +6,32 @@ All notable changes to **scTrueChat** are documented in this file.
 
 ### Added
 - CellChat plot types in `sctruechat.pl`: `hierarchy_plot`, `chord_gene_plot`, `network_heatmap`, `contribution`, `signaling_roles_network`, `signaling_roles_scatter`, `compare_interactions`, `diff_circle_plot`, `diff_dotplot`, `signaling_changes_scatter`.
+- Conditions with different cell types (CellChat `liftCellChat`): `compare_conditions` adds `composition`, `compare_networks` draws both conditions on one scale and marks missing cell types, `chord_plot` gains `groups`.
+- Tutorials 3 (different cell type compositions) and 4 (spatial, Visium human lymph node).
+- Color styles for all plots: `pl.set_style("nature")`, `"science"`, `"cell"` or `"cellchat"`.
+- `sample_key` for several tissue sections in `communicate` and `spatial_local_scores`.
+- Log messages for ignored cell types and matched interactions (`logging`).
 - `adjustText` dependency for non-overlapping scatter labels.
+- Spatial plots: `spatial_cells`, `spatial_network`, `spatial_feature`, `spatial_coexpression`; `spatial_signal` gains `score=` (`local`, `sending`, `receiving`) and automatic spot sizes.
+
+### Fixed
+- Cell types with equal expression no longer get different `ortho_score` because of rounding errors in their means.
+- `spatial_local_scores` applies cofactors like `communicate`.
+- `infer_cascades` with `diff_lr` no longer links an upregulated relay ligand to every primary ligand: the first hop must be stronger too. The relay is selected on `log2fc_ligand` only.
+- Benchmark numbers in the documentation: 0.750 and +0.103 AUROC did not describe the current scores and were inflated by cell numbers (see Method).
+- `compare_conditions` no longer reports more signaling for the condition with more cells, and no longer cancels global up- or down-regulation. No detected pair is filtered out.
+- Donor tests treat unmeasured cell types as missing (`NaN`) instead of zero expression.
+- `aggregate_pathways` and `infer_cascades` use `spatial_ortho_score` for spatial results.
+- CellChatDB gene symbols: `CXCL8_CXCR1` used CXCL1, and `CALCRL_RAMP1/2/3` receptors used CALCR.
+
+### Removed
+- `pooled_reference` in `compare_conditions` (separate scoring is not comparable) and `min_score` in `compare_interactions`.
 
 ### Changed
+- Permutation tests run on sparse matrices in batches.
+- `compare_conditions` gains `n_draws`, `seed`, `detection_a/b` and `pathway_method=None`.
+- `dotplot`, `contribution` and `chord_gene_plot` use `spatial_ortho_score` for spatial results.
+- Spatial plots put the y origin at the top, as in tissue images (`invert_y=True`).
 - All plots redrawn in CellChat's visual style, with cell-type colors that stay the same across plots and pathway subsets.
 - `info_flow` always returns a `Figure` and no longer takes `ax`.
 
@@ -21,7 +44,7 @@ All notable changes to **scTrueChat** are documented in this file.
   - Bundled perturbation-calibrated `primary_ligand -> relay_ligand` prior tables (`load_relay_prior`, 382 pairs) and optional `liana:<name>` resource loader.
 - **Orthogonal Row–Column Scoring & Integrated Pathways (`sctruechat.tl`)**:
   - `communicate`: LIANA-aligned pipeline with `expr_prop=0.0` default (no upper-tail truncation), `O(nnz)` exact sparse full-transcriptome `scseq_cdf`, automatic contingency-table Pearson residual fallback on targeted gene panels (`< 500` genes), CellChatDB v2 cofactor modulation, optional permutation p-values, and integrated pathway aggregation + signaling role centrality stored in `adata.uns`.
-  - `aggregate_pathways` & `signaling_roles`: vectorized size-invariant `noisy_or` (default), `cellchat_sum`, `max`, `mean` pathway pooling (+0.103 AUROC over native R `CellChat v2` `triMean` on Parse 10M, $p = 5.35 \times 10^{-6}$) and `networkx`-based Sender/Receiver/Mediator/Influencer centrality.
+  - `aggregate_pathways` & `signaling_roles`: vectorized `noisy_or` (default), `cellchat_sum`, `max`, `mean` pathway pooling and `networkx`-based Sender/Receiver/Mediator/Influencer centrality.
   - `compare_conditions`: pooled-reference (`A + B`) normalization separating magnitude shift from specificity rewiring, plus `donor_key` pseudobulk statistical testing (paired Wilcoxon / Mann-Whitney U + Benjamini-Hochberg FDR).
   - `infer_cascades`: explicit 2-hop paracrine cascade inference supporting data-driven two-condition mode (`diff_lr`) and perturbation-calibrated single-condition mode (`relay_prior`), decomposing `direct_score`, `indirect_score`, and `top_mediator`.
 - **Publication-Grade CellChat-Style Visualizations (`sctruechat.pl`)**:

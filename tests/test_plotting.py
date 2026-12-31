@@ -1,3 +1,5 @@
+from importlib.util import find_spec
+
 import matplotlib
 
 matplotlib.use("Agg")
@@ -7,9 +9,12 @@ import pandas as pd
 import pytest
 
 import sctruechat as stc
-from sctruechat.pl._style import CELL_PALETTE, get_palette
+from sctruechat.pl._style import STYLES, get_palette
 
 pl = stc.pl
+needs_pycirclize = pytest.mark.skipif(
+    find_spec("pycirclize") is None, reason="pycirclize is optional"
+)
 
 
 @pytest.fixture
@@ -49,8 +54,8 @@ def _render(obj):
         lambda a: pl.circle_plot(a),
         lambda a: pl.circle_plot(a, pathway="TNF", top_edges=None),
         lambda a: pl.hierarchy_plot(a, receivers=["T_cell"]),
-        lambda a: pl.chord_plot(a, pathway="TNF"),
-        lambda a: pl.chord_gene_plot(a, pathways="TNF"),
+        pytest.param(lambda a: pl.chord_plot(a, pathway="TNF"), marks=needs_pycirclize),
+        pytest.param(lambda a: pl.chord_gene_plot(a, pathways="TNF"), marks=needs_pycirclize),
         lambda a: pl.network_heatmap(a, pathway="TNF", annotate=True),
         lambda a: pl.dotplot(a, top_n=5, title="LR"),
         lambda a: pl.contribution(a, pathway="TNF"),
@@ -93,7 +98,7 @@ def test_colors_are_stable_across_pathway_subsets(ctrl):
 def test_palette_interpolates_beyond_26_labels():
     labels = [f"c{i}" for i in range(40)]
     assert len(set(get_palette(labels).values())) == 40
-    assert get_palette(["a", "b"], {"b": "#000000"}) == {"a": CELL_PALETTE[0], "b": "#000000"}
+    assert get_palette(["a", "b"], {"b": "#000000"}) == {"a": STYLES["cellchat"].cells[0], "b": "#000000"}
 
 
 def test_diff_heatmap_margins_keep_gain_and_loss_separate():
@@ -117,3 +122,33 @@ def test_invalid_arguments(ctrl, diff):
         pl.hierarchy_plot(ctrl, receivers=["NOPE"])
     with pytest.raises(ValueError, match="Unknown mode"):
         pl.info_flow(diff["pathway"], mode="NOPE")
+
+
+@pytest.fixture
+def reset_style():
+    yield
+    pl.set_style()
+
+
+@pytest.mark.parametrize("name", list(STYLES))
+def test_styles_apply_to_all_plots(ctrl, diff, reset_style, name):
+    pl.set_style(name)
+    style = STYLES[name]
+    assert len(set(style.cells)) == len(style.cells) >= 20
+    cells = sorted(set(diff["pathway"]["source"]))
+    assert list(get_palette(cells).values()) == list(style.cells[: len(cells)])
+    bars = pl.compare_interactions(diff["lr"]).axes[0].patches
+    assert [matplotlib.colors.to_hex(b.get_facecolor()).upper() for b in bars] == list(style.cond)
+    for fig in (
+        pl.network_heatmap(ctrl),
+        pl.diff_heatmap(diff["pathway"]),
+        pl.dotplot(ctrl, top_n=5),
+        pl.rewiring_scatter(diff["pathway"]),
+        *(pl.signaling_roles_heatmap(ctrl, pattern=p) for p in ("outgoing", "incoming", "overall")),
+    ):
+        _render(fig)
+
+
+def test_unknown_style():
+    with pytest.raises(ValueError, match="Unknown style"):
+        pl.set_style("nope")

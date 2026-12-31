@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -8,8 +10,11 @@ from scipy.stats import false_discovery_control, norm
 
 from ..db import load_cofactors, load_resource
 from ..db._resource import _infer_species
+from ._expression import aggregate_complex, cofactor_factor, lr_expression, rank_pct
 from ._pathway import aggregate_pathways, signaling_roles
-from ._spatial import auto_spatial_ranges, spatial_proximity_matrix
+from ._spatial import auto_spatial_ranges, sample_labels, spatial_proximity_matrix
+
+logger = logging.getLogger(__name__)
 
 
 def _compute_group_stats(
@@ -41,7 +46,7 @@ def _compute_group_stats(
         ct_n_cells[i] = n_c
         if n_c == 0:
             continue
-        sub = X[idx]
+        sub = X[idx].astype(np.float64)  # float32 sums would differ with the number of cells
         if is_sparse:
             mean_vec = np.asarray(sub.mean(axis=0)).ravel()
             # Use (sub > 0) rather than getnnz() so explicit stored zeros are excluded
@@ -80,85 +85,41 @@ def _pearson_residuals_matrix(gene_means: np.ndarray) -> np.ndarray:
     return resid
 
 
-def _cofactor_factor(
-    gene_means: np.ndarray,
-    gene_to_idx: dict[str, int],
-    cofactors: dict[str, tuple[str, ...]],
-    pos_group: str,
-    neg_group: str,
-) -> np.ndarray:
-    """CellChat v2 cofactor modulation factor: (1 + agonist/coA) / (1 + antagonist/coI)."""
-    n_ct = gene_means.shape[0]
-    factor = np.ones(n_ct, dtype=np.float64)
-    if pos_group and pos_group in cofactors:
-        ids = [gene_to_idx[g] for g in cofactors[pos_group] if g in gene_to_idx]
-        if ids:
-            factor *= 1.0 + gene_means[:, ids].mean(axis=1)
-    if neg_group and neg_group in cofactors:
-        ids = [gene_to_idx[g] for g in cofactors[neg_group] if g in gene_to_idx]
-        if ids:
-            factor /= 1.0 + gene_means[:, ids].mean(axis=1)
-    return factor
-
-
-def _aggregate_complex(values: np.ndarray, policy: str) -> np.ndarray:
-    if values.shape[0] == 1:
-        return values[0]
-    if policy == "min":
-        return values.min(axis=0)
-    if policy == "gmean":
-        return np.exp(np.mean(np.log(np.maximum(values, 0.0) + 1e-12), axis=0)) - 1e-12
-    if policy == "mean":
-        return values.mean(axis=0)
-    raise ValueError(f"Unknown complex_policy {policy!r}. Choose from 'min', 'gmean', 'mean'.")
-
-
 def _permutation_pvalues(
-    X_sub: np.ndarray,
+    X: sp.csr_matrix,
     labels: np.ndarray,
     cell_types: list[str],
-    valid_rows: list,
-    sub_gene_to_idx: dict[str, int],
+    rows: list,
+    gene_to_idx: dict[str, int],
     cofactors: dict[str, tuple[str, ...]],
     complex_policy: str,
-    obs_lr_means: list[tuple[np.ndarray, np.ndarray, np.ndarray]],
+    observed: list[tuple[np.ndarray, np.ndarray, np.ndarray]],
     n_perms: int,
     seed: int,
+    batch_size: int = 50,
 ) -> list[np.ndarray]:
-    """Cell-label permutation p-values using the exact same cofactor-modulated lr_means."""
+    """Cell-label permutation p-values of the cofactor-modulated ``lr_means``."""
     rng = np.random.default_rng(seed)
     n_ct = len(cell_types)
-    ct_to_code = {ct: i for i, ct in enumerate(cell_types)}
-    valid_mask = np.isin(labels, cell_types)
-    X_v = X_sub[valid_mask]
-    codes = np.array([ct_to_code[c] for c in labels[valid_mask]], dtype=np.int64)
-    ct_counts = np.bincount(codes, minlength=n_ct).astype(np.float64)[:, None]
-
-    n_genes_sub = X_v.shape[1]
-    exceed = [np.zeros(len(s_i), dtype=np.int64) for s_i, _, _ in obs_lr_means]
-
-    for _ in range(n_perms):
-        perm_codes = rng.permutation(codes)
-        perm_means = np.zeros((n_ct, n_genes_sub), dtype=np.float64)
-        np.add.at(perm_means, perm_codes, X_v)
-        perm_means /= ct_counts
-
-        for k, (row, (s_i, t_i, obs_val)) in enumerate(zip(valid_rows, obs_lr_means)):
-            l_ids = [sub_gene_to_idx[g] for g in row.ligand_subunits]
-            r_ids = [sub_gene_to_idx[g] for g in row.receptor_subunits]
-            l_m = _aggregate_complex(perm_means[:, l_ids].T, complex_policy)
-            r_m = _aggregate_complex(perm_means[:, r_ids].T, complex_policy)
-            if cofactors:
-                l_m = l_m * _cofactor_factor(
-                    perm_means, sub_gene_to_idx, cofactors, row.agonist, row.antagonist
-                )
-                r_m = r_m * _cofactor_factor(
-                    perm_means, sub_gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
-                )
-            perm_val = 0.5 * (l_m[s_i] + r_m[t_i])
-            exceed[k] += (perm_val >= obs_val)
-
-    return [(ex + 1.0) / (n_perms + 1.0) for ex in exceed]
+    codes = pd.Categorical(labels, categories=cell_types).codes
+    X, codes = X[codes >= 0], codes[codes >= 0]
+    n = len(codes)
+    counts = np.bincount(codes, minlength=n_ct)
+    exceed = [np.zeros(len(s)) for s, _, _ in observed]
+    for start in range(0, n_perms, batch_size):
+        size = min(batch_size, n_perms - start)
+        perms = np.stack([rng.permutation(codes) for _ in range(size)]).astype(np.int64)
+        groups = (perms + n_ct * np.arange(size)[:, None]).ravel()
+        average = sp.csr_matrix(
+            (1.0 / counts[perms.ravel()], (groups, np.tile(np.arange(n), size))),
+            shape=(size * n_ct, n),
+        )
+        means = (average @ X).toarray().reshape(size, n_ct, -1)
+        lig, rec = lr_expression(means, rows, gene_to_idx, cofactors, complex_policy)
+        for k, (s, t, value) in enumerate(observed):
+            permuted = 0.5 * (lig[k][:, s] + rec[k][:, t])
+            exceed[k] += (permuted >= value * (1 - 1e-10)).sum(axis=0)
+    return [(e + 1.0) / (n_perms + 1.0) for e in exceed]
 
 
 def communicate(
@@ -178,6 +139,7 @@ def communicate(
     rank_scope: str = "interaction",
     spatial_key: str | None = None,
     spatial_range: str | float | tuple[float, float] = "auto",
+    sample_key: str | None = None,
     include_self: bool = False,
     n_perms: int = 0,
     seed: int = 1337,
@@ -239,6 +201,17 @@ def communicate(
         ranks cell-type pairs within each LR interaction) or ``"global"``
         (ranks across all detected LR × cell-type pairs; useful when comparing
         sparse interactions present in only a few cell pairs).
+    spatial_key
+        Optional key of coordinates in ``adata.obsm``. Weights every cell-type pair by its
+        proximity (``spatial_weight``, ``spatial_ortho_score``).
+    spatial_range
+        ``"auto"``, one range, or a (contact, secreted) tuple, in coordinate units.
+    sample_key
+        Column in ``adata.obs`` with the tissue section of each cell. Needed when the data hold
+        several sections: their coordinates may overlap, and only cells of the same section
+        are neighbors.
+    include_self
+        Count a cell or spot as its own neighbor.
     n_perms
         Number of cell-label permutations for empirical p-values + BH FDR on
         cofactor-modulated ``lr_means`` (``0`` disables permutation testing by
@@ -287,6 +260,12 @@ def communicate(
             f"Need at least 2 cell types with >= {min_cells} cells; found {len(cell_types)}."
         )
 
+    dropped = counts[counts < min_cells]
+    if len(dropped):
+        logger.warning(
+            "Ignoring cell types with fewer than %d cells: %s", min_cells, ", ".join(dropped.index)
+        )
+
     effective_bg = bg_mode
     if bg_mode == "auto":
         effective_bg = "full" if len(var_names) >= 500 else "pearson"
@@ -298,8 +277,9 @@ def communicate(
         if spatial_key not in adata.obsm:
             raise KeyError(f"Spatial key {spatial_key!r} not found in adata.obsm.")
         coords = np.asarray(adata.obsm[spatial_key], dtype=np.float64)
+        samples = sample_labels(adata, sample_key)
         if spatial_range == "auto":
-            c_range, s_range = auto_spatial_ranges(coords)
+            c_range, s_range = auto_spatial_ranges(coords, samples)
         elif isinstance(spatial_range, (int, float)):
             c_range = float(spatial_range)
             s_range = float(spatial_range)
@@ -310,10 +290,10 @@ def communicate(
                 "spatial_range must be 'auto', a positive float, or a (contact, secreted) tuple."
             )
         w_contact = spatial_proximity_matrix(
-            coords, labels, cell_types, radius=c_range, include_self=include_self
+            coords, labels, cell_types, radius=c_range, samples=samples, include_self=include_self
         )
         w_secreted = spatial_proximity_matrix(
-            coords, labels, cell_types, radius=s_range, include_self=include_self
+            coords, labels, cell_types, radius=s_range, samples=samples, include_self=include_self
         )
 
     gene_to_idx = {g: i for i, g in enumerate(var_names)}
@@ -330,6 +310,11 @@ def communicate(
     ]
     if not valid_rows:
         raise ValueError("No ligand-receptor pairs from the resource match adata.var_names.")
+
+    logger.info(
+        "%d cell types, %d of %d interactions measured, %s background",
+        len(cell_types), len(valid_rows), len(res_df), effective_bg,
+    )  # fmt: skip
 
     n_ct = len(cell_types)
     ct_arr = np.array(cell_types)
@@ -355,13 +340,13 @@ def communicate(
         l_ids = [gene_to_idx[g] for g in row.ligand_subunits]
         r_ids = [gene_to_idx[g] for g in row.receptor_subunits]
 
-        l_mean = _aggregate_complex(gene_means[:, l_ids].T, complex_policy)
-        r_mean = _aggregate_complex(gene_means[:, r_ids].T, complex_policy)
+        l_mean = aggregate_complex(gene_means[:, l_ids].T, complex_policy)
+        r_mean = aggregate_complex(gene_means[:, r_ids].T, complex_policy)
         if cofactors:
-            l_mean = l_mean * _cofactor_factor(
+            l_mean = l_mean * cofactor_factor(
                 gene_means, gene_to_idx, cofactors, row.agonist, row.antagonist
             )
-            r_mean = r_mean * _cofactor_factor(
+            r_mean = r_mean * cofactor_factor(
                 gene_means, gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
             )
         l_prop = gene_props[:, l_ids].min(axis=1)
@@ -391,8 +376,8 @@ def communicate(
         lr_means = 0.5 * (l_mean[s_i] + r_mean[t_i])
 
         if effective_bg == "pearson" and pearson_mat is not None:
-            l_res = _aggregate_complex(pearson_mat[:, l_ids].T, complex_policy)
-            r_res = _aggregate_complex(pearson_mat[:, r_ids].T, complex_policy)
+            l_res = aggregate_complex(pearson_mat[:, l_ids].T, complex_policy)
+            r_res = aggregate_complex(pearson_mat[:, r_ids].T, complex_policy)
             pearson_score = np.minimum(l_res[s_i], r_res[t_i])
             col_vec = pearson_score
         else:
@@ -400,8 +385,8 @@ def communicate(
             col_vec = scseq_cdf
 
         if rank_scope == "interaction":
-            r_natmi = pd.Series(natmi_spec).rank(pct=True).to_numpy()
-            r_col = pd.Series(col_vec).rank(pct=True).to_numpy()
+            r_natmi = rank_pct(natmi_spec)
+            r_col = rank_pct(col_vec)
             ortho_score = r_natmi * r_col
         else:
             ortho_score = np.zeros(len(s_i), dtype=np.float64)
@@ -456,10 +441,7 @@ def communicate(
         used_genes_list = sorted(used_genes)
         used_idx = [gene_to_idx[g] for g in used_genes_list]
         sub_gene_to_idx = {g: i for i, g in enumerate(used_genes_list)}
-        X_sub = X[:, used_idx]
-        if sp.issparse(X_sub):
-            X_sub = X_sub.toarray()
-        X_sub = np.asarray(X_sub, dtype=np.float64)
+        X_sub = sp.csr_matrix(X[:, used_idx], dtype=np.float64)
         pvals = _permutation_pvalues(
             X_sub, labels, cell_types, kept_rows, sub_gene_to_idx,
             cofactors, complex_policy, obs_for_perms, n_perms, seed,
@@ -486,10 +468,7 @@ def communicate(
         out = pd.concat(records, ignore_index=True)
         if rank_scope == "global":
             col_key = "pearson_resid" if effective_bg == "pearson" else "scseq_cdf"
-            out["ortho_score"] = (
-                out["natmi_spec"].rank(pct=True).to_numpy()
-                * out[col_key].rank(pct=True).to_numpy()
-            )
+            out["ortho_score"] = rank_pct(out["natmi_spec"]) * rank_pct(out[col_key])
             if spatial_key is not None:
                 out["spatial_ortho_score"] = (
                     out["ortho_score"].to_numpy() * out["spatial_weight"].to_numpy()
@@ -512,12 +491,12 @@ def communicate(
             "bg_mode": effective_bg,
             "rank_scope": rank_scope,
             "spatial_key": spatial_key,
+            "sample_key": sample_key,
             "n_perms": n_perms,
             "pathway_method": pathway_method,
         }
         if pathway_method is not None:
-            pw_score_col = "spatial_ortho_score" if spatial_key is not None else "ortho_score"
-            pw_res = aggregate_pathways(out, method=pathway_method, score_col=pw_score_col)
+            pw_res = aggregate_pathways(out, method=pathway_method)
             adata.uns[key_added]["pathway_res"] = pw_res
             adata.uns[key_added]["signaling_roles"] = signaling_roles(pw_res)
 

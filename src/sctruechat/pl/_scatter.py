@@ -8,7 +8,7 @@ from matplotlib.collections import PathCollection
 from matplotlib.lines import Line2D
 
 from ._data import cell_types, get_table, subset
-from ._style import COND_COLORS, MUTED, get_palette, pub_style
+from ._style import MUTED, current_style, get_palette, pub_style
 
 
 def _label_points(ax: plt.Axes, points: PathCollection, labels: pd.Series) -> None:
@@ -109,10 +109,11 @@ def signaling_changes_scatter(
     x = out[cols[1]] - out[cols[0]]
     y = inc[cols[1]] - inc[cols[0]]
     group = np.select([total[cols[1]] == 0, total[cols[0]] == 0], [1, 2], 0)
+    cond = current_style().cond
     styles = [
         ("Shared", MUTED),
-        (f"{condition_a_label} specific", COND_COLORS[0]),
-        (f"{condition_b_label} specific", COND_COLORS[1]),
+        (f"{condition_a_label} specific", cond[0]),
+        (f"{condition_b_label} specific", cond[1]),
     ]
 
     if ax is None:
@@ -158,11 +159,12 @@ def rewiring_scatter(
     if ax is None:
         _, ax = plt.subplots(figsize=figsize)
     _zero_lines(ax)
+    style = current_style()
     styles = [
-        ("Amplified, focused", COND_COLORS[1]),
-        ("Amplified, broad", "#E08214"),
-        ("Attenuated, focused", "#1B9E77"),
-        ("Attenuated, broad", COND_COLORS[0]),
+        ("Amplified, focused", style.cond[1]),
+        ("Amplified, broad", style.mid[0]),
+        ("Attenuated, focused", style.mid[1]),
+        ("Attenuated, broad", style.cond[0]),
     ]
     quadrant = 2 * (agg["x"] < 0) + (agg["y"] < 0)
     points = ax.scatter(

@@ -4,12 +4,13 @@ import anndata as ad
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.colors import PowerNorm
+from matplotlib.colors import Colormap, PowerNorm
 from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 
+from ..tl._pathway import lr_score
 from ._data import cell_types, get_table, subset
-from ._style import COND_COLORS, INK, MUTED, get_palette, pub_style, text_width
+from ._style import INK, MUTED, current_style, get_palette, pub_style, text_width
 
 _CELL = 0.23  # inches per dot
 
@@ -30,7 +31,7 @@ def _bubble(
     columns: pd.DataFrame,
     *,
     colors: dict[str, str],
-    cmap: str,
+    cmap: str | Colormap | None,
     title: str | None,
     figsize: tuple[float, float] | None,
 ) -> plt.Figure:
@@ -78,7 +79,7 @@ def _bubble(
         y,
         s=_dot_size(df["scseq_cdf"].to_numpy()),
         c=df["natmi_spec"],
-        cmap=cmap,
+        cmap=cmap or current_style().bubble,
         norm=PowerNorm(0.5, 0, vmax, clip=True),  # specificity is right-skewed
         edgecolors=np.where(sig, "black", "#9E9E9E"),
         linewidths=np.where(sig, 1.0, 0.25),
@@ -89,7 +90,7 @@ def _bubble(
     ax.tick_params(length=0)
     if "condition" in columns:
         for tick, cond in zip(ax.get_xticklabels(), columns["condition"]):
-            tick.set_color(COND_COLORS[cond])
+            tick.set_color(current_style().cond[cond])
         for _, _, stop in _runs((columns["source"] + "|" + columns["target"]).tolist())[:-1]:
             ax.axvline(stop - 0.5, color="#BDBDBD", lw=0.5, ls="--", zorder=1)
     for spine in ax.spines.values():
@@ -146,11 +147,11 @@ def _bubble(
 def dotplot(
     data: pd.DataFrame | ad.AnnData,
     *,
-    sources: list[str] | None = None,
-    targets: list[str] | None = None,
+    sources: str | list[str] | None = None,
+    targets: str | list[str] | None = None,
     pathways: str | list[str] | None = None,
     top_n: int = 20,
-    cmap: str = "Spectral_r",
+    cmap: str | Colormap | None = None,
     palette: dict[str, str] | list[str] | None = None,
     key: str = "sctruechat",
     figsize: tuple[float, float] | None = None,
@@ -161,11 +162,16 @@ def dotplot(
     Color is ``natmi_spec`` (which cell types carry the signal, square-root scale) and dot
     size is ``scseq_cdf`` (within-cell-type strength). Columns are receivers grouped by
     sender; rows are grouped by pathway. Black rings mark ``pvalue < 0.05`` if available.
+    For spatial results, pairs without neighboring cells (zero weight) are left out.
     """
     df = get_table(data, "lr_res", key)
     colors = get_palette(cell_types(df), palette)
     df = subset(df, pathways=pathways, sources=sources, targets=targets)
-    rank = df.groupby("interaction_name", observed=True)["ortho_score"].max().nlargest(top_n)
+    score = lr_score(df)
+    df = df[df[score] > 0]
+    if df.empty:
+        raise ValueError("No positive-score interactions to plot.")
+    rank = df.groupby("interaction_name", observed=True)[score].max().nlargest(top_n)
     df = df[df["interaction_name"].isin(rank.index)]
     columns = df[["source", "target"]].drop_duplicates().sort_values(["source", "target"])
     columns["label"] = columns["target"]
@@ -176,14 +182,14 @@ def dotplot(
 def diff_dotplot(
     lr_diff: pd.DataFrame,
     *,
-    sources: list[str] | None = None,
-    targets: list[str] | None = None,
+    sources: str | list[str] | None = None,
+    targets: str | list[str] | None = None,
     pathways: str | list[str] | None = None,
     direction: str = "both",
     top_n: int = 20,
     condition_a_label: str = "A",
     condition_b_label: str = "B",
-    cmap: str = "Spectral_r",
+    cmap: str | Colormap | None = None,
     palette: dict[str, str] | list[str] | None = None,
     figsize: tuple[float, float] | None = None,
     title: str | None = None,
@@ -216,7 +222,7 @@ def diff_dotplot(
             for i, s in enumerate("ab")
         ]
     )
-    long = long[long["scseq_cdf"] > 0]
+    long = long[long["natmi_spec"] > 0]
     pairs = df[["source", "target"]].drop_duplicates()
     columns = pairs.merge(pd.DataFrame({"condition": [0, 1]}), how="cross")
     columns = columns.sort_values(["source", "target", "condition"])

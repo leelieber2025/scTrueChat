@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 
 from ..db import load_relay_prior
+from ._pathway import lr_score
 
 
 def _noisy_or(values: np.ndarray) -> float:
@@ -17,7 +18,7 @@ def infer_cascades(
     *,
     diff_lr: pd.DataFrame | None = None,
     relay_prior: str | pd.DataFrame | None = "human",
-    score_col: str = "ortho_score",
+    score_col: str | None = None,
     alpha: float = 0.20,
     min_hop_score: float = 0.25,
     lfc_thresh: float = 0.5,
@@ -34,10 +35,10 @@ def infer_cascades(
     Supports two clean, non-overlapping modes:
 
     - **Mode A (Data-driven, when ``diff_lr`` is provided)**: zero external
-      prior. Uses secondary ligands ``L2`` that are empirically upregulated in
-      intermediate cell type ``Y`` (``log2fc_mean >= lfc_thresh`` and
-      ``delta_cdf > 0`` in ``diff_lr`` from :func:`compare_conditions`) to
-      bridge Hop 1 (``S --L1--> Y``) and Hop 2 (``Y --L2--> X``).
+      prior. Both steps must change in ``diff_lr`` from :func:`compare_conditions`: Hop 1
+      (``S --L1--> Y``) is stronger in condition B (``delta_ortho > 0``) and ``Y`` upregulates
+      the secondary ligand ``L2`` of Hop 2 (``log2fc_ligand >= lfc_thresh``). This is a joint
+      change, not evidence that ``L1`` induces ``L2``.
     - **Mode B (Perturbation-calibrated relay prior, single-condition)**:
       uses ``relay_prior`` (default ``"human"`` from Parse 10M, or ``"mouse"``,
       or a custom DataFrame with ``primary_ligand``, ``relay_ligand``,
@@ -57,7 +58,8 @@ def infer_cascades(
         or a custom DataFrame with ``primary_ligand``, ``relay_ligand``,
         ``weight``.
     score_col
-        Score column in ``lr_res`` used for Hop 1 and Hop 2 (default ``"ortho_score"``).
+        Score column in ``lr_res`` used for Hop 1 and Hop 2. Defaults to
+        ``"spatial_ortho_score"`` for spatial results and ``"ortho_score"`` otherwise.
     alpha
         Weight of 2-hop indirect score when computing ``total_score``
         (default ``0.20``, calibrated by zero-shot Human -> Mouse *in vivo*
@@ -65,7 +67,7 @@ def infer_cascades(
     min_hop_score
         Minimum score threshold for Hop 1 and Hop 2 edges to enter 2-hop paths.
     lfc_thresh
-        Minimum ``log2fc_mean`` for an upregulated relay ligand in Mode A.
+        Minimum ``log2fc_ligand`` for an upregulated relay ligand in Mode A.
     exclude_autocrine_relay
         If ``True``, excludes paths where ``source == mediator`` or
         ``mediator == target``.
@@ -88,6 +90,7 @@ def infer_cascades(
         lr_df = adata_ref.uns[key]["lr_res"].copy()
     else:
         lr_df = data.copy()
+    score_col = score_col or lr_score(lr_df)
 
     empty_paths = pd.DataFrame(
         columns=[
@@ -119,21 +122,20 @@ def infer_cascades(
         return {"paths": empty_paths, "summary": empty_summary}
 
     if diff_lr is not None:
-        # Mode A: Data-driven — secondary ligands L2 purely upregulated in mediator Y
-        # Uses ligand-only log2fc_ligand (when available) so receptor changes are not conflated.
-        lfc_col = "log2fc_ligand" if "log2fc_ligand" in diff_lr.columns else "log2fc_mean"
-        up_l2 = diff_lr[(diff_lr[lfc_col] >= lfc_thresh) & (diff_lr["delta_cdf"] > 0.0)]
-        if up_l2.empty:
+        # Mode A: ligand change only for L2, so that receptors of Hop 2 do not matter
+        up_l2 = diff_lr[diff_lr["log2fc_ligand"] >= lfc_thresh]
+        up_hop1 = diff_lr.loc[diff_lr["delta_ortho"] > 0, ["source", "target", "ligand"]]
+        if up_l2.empty or up_hop1.empty:
             paths = empty_paths
         else:
             l2_relay = (
-                up_l2.groupby(["source", "ligand"], observed=True, as_index=False)[lfc_col]
+                up_l2.groupby(["source", "ligand"], observed=True, as_index=False)["log2fc_ligand"]
                 .max()
-                .rename(columns={"source": "mediator", "ligand": "relay_ligand", lfc_col: "lfc"})
+                .rename(columns={"source": "mediator", "ligand": "relay_ligand"})
             )
-            l2_relay["relay_weight"] = np.clip(l2_relay["lfc"] / 3.0, 0.2, 1.0)
+            l2_relay["relay_weight"] = np.clip(l2_relay["log2fc_ligand"] / 3.0, 0.2, 1.0)
 
-            h1 = active.rename(
+            h1 = active.merge(up_hop1.drop_duplicates(), on=["source", "target", "ligand"]).rename(
                 columns={
                     "target": "mediator",
                     "ligand": "primary_ligand",

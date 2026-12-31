@@ -5,30 +5,35 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from ..tl._pathway import lr_score
 from ._data import get_table, subset
-from ._style import COND_COLORS, INK, MUTED, pub_style
+from ._style import INK, MUTED, current_style, pub_style
 
 
 @pub_style
 def info_flow(
     pathway_diff: pd.DataFrame,
     *,
+    sources: str | list[str] | None = None,
+    targets: str | list[str] | None = None,
     condition_a_label: str = "Condition A",
     condition_b_label: str = "Condition B",
     mode: str = "dual",
     top_n: int = 20,
-    colors: tuple[str, str] = COND_COLORS,
+    colors: tuple[str, str] | None = None,
     figsize: tuple[float, float] | None = None,
 ) -> plt.Figure:
     """Information flow per pathway in two conditions (CellChat ``rankNet``).
 
     ``mode`` is ``"stacked"`` (relative), ``"paired"`` (absolute) or ``"dual"`` (both).
     Pathway labels take the color of the condition holding at least 55% of the flow.
+    Pass ``sources`` and/or ``targets`` to restrict to specific sender/receiver clusters.
     """
     panels = {"dual": ("stacked", "paired"), "stacked": ("stacked",), "paired": ("paired",)}
+    colors = colors or current_style().cond
     if mode not in panels:
         raise ValueError(f"Unknown mode {mode!r}. Choose from {sorted(panels)}.")
-    df = get_table(pathway_diff, "pathway_diff", "")
+    df = subset(get_table(pathway_diff, "pathway_diff", ""), sources=sources, targets=targets)
     flow = df.groupby("pathway_name", observed=True)[["pathway_score_a", "pathway_score_b"]].sum()
     flow = flow.loc[flow.sum(axis=1).nlargest(top_n).index]
     flow = flow[flow.sum(axis=1) > 0]
@@ -51,7 +56,8 @@ def info_flow(
             ax.set_xlabel("Relative information flow")
         else:
             for i in (0, 1):
-                ax.barh(y + (i - 0.5) * 0.38, flow.iloc[:, i], 0.38, color=colors[i], label=names[i])
+                y_i = y + (i - 0.5) * 0.38
+                ax.barh(y_i, flow.iloc[:, i], 0.38, color=colors[i], label=names[i])
             ax.set_xlabel("Information flow")
         ax.margins(y=0.01)
         ax.tick_params(axis="y", length=0)
@@ -69,23 +75,27 @@ def info_flow(
 def compare_interactions(
     lr_diff: pd.DataFrame,
     *,
+    sources: str | list[str] | None = None,
+    targets: str | list[str] | None = None,
+    pathways: str | list[str] | None = None,
     condition_a_label: str = "Condition A",
     condition_b_label: str = "Condition B",
-    min_score: float = 0.0,
-    colors: tuple[str, str] = COND_COLORS,
+    colors: tuple[str, str] | None = None,
     figsize: tuple[float, float] = (4.4, 2.8),
 ) -> plt.Figure:
     """Total number and strength of interactions per condition (CellChat ``compareInteractions``).
 
-    Takes the ``"lr"`` table of :func:`sctruechat.tl.compare_conditions`; interactions with
-    ``ortho_score > min_score`` are counted.
+    Takes the ``"lr"`` table of :func:`sctruechat.tl.compare_conditions`; the number is
+    the count expected at equal cell numbers, so larger samples do not gain interactions.
+    Pass ``sources``, ``targets``, or ``pathways`` to compare specific clusters/pathways.
     """
-    df = get_table(lr_diff, "lr_diff", "")
-    scores = df[["ortho_score_a", "ortho_score_b"]]
-    scores = scores.where(scores > min_score, 0.0)
+    colors = colors or current_style().cond
+    df = subset(
+        get_table(lr_diff, "lr_diff", ""), pathways=pathways, sources=sources, targets=targets
+    )
     totals = {
-        "Number of interactions": (scores > 0).sum().to_numpy(),
-        "Interaction strength": scores.sum().to_numpy(),
+        "Number of interactions": df[["detection_a", "detection_b"]].sum().to_numpy(),
+        "Interaction strength": df[["ortho_score_a", "ortho_score_b"]].sum().to_numpy(),
     }
     fig, axes = plt.subplots(1, 2, figsize=figsize, layout="constrained")
     for ax, (label, vals) in zip(axes, totals.items()):
@@ -101,7 +111,7 @@ def contribution(
     data: pd.DataFrame | ad.AnnData,
     *,
     pathway: str,
-    score_col: str = "ortho_score",
+    score_col: str | None = None,
     top_n: int = 15,
     key: str = "sctruechat",
     figsize: tuple[float, float] | None = None,
@@ -109,7 +119,10 @@ def contribution(
 ) -> plt.Axes:
     """Share of each ligand-receptor pair in a pathway (CellChat ``netAnalysis_contribution``)."""
     df = subset(get_table(data, "lr_res", key), pathways=pathway)
+    score_col = score_col or lr_score(df)
     total = df.groupby("interaction_name", observed=True)[score_col].sum()
+    if total.sum() <= 0:
+        raise ValueError("No positive-score interactions to plot.")
     share = (100 * total / total.sum()).nlargest(top_n)[::-1]
     if ax is None:
         _, ax = plt.subplots(

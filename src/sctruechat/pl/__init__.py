@@ -2,6 +2,7 @@ from ._bars import compare_interactions, contribution, info_flow
 from ._bubble import diff_dotplot, dotplot
 from ._cascade_plot import cascade_sankey
 from ._chord import chord_gene_plot, chord_plot
+from ._compare_networks import compare_networks
 from ._heatmap import (
     diff_heatmap,
     network_heatmap,
@@ -10,7 +11,14 @@ from ._heatmap import (
 )
 from ._network import circle_plot, diff_circle_plot, hierarchy_plot
 from ._scatter import rewiring_scatter, signaling_changes_scatter, signaling_roles_scatter
-from ._spatial_plot import spatial_signal
+from ._spatial_plot import (
+    spatial_cells,
+    spatial_coexpression,
+    spatial_feature,
+    spatial_network,
+    spatial_signal,
+)
+from ._style import set_style
 
 __all__ = [
     "cascade_sankey",
@@ -18,6 +26,7 @@ __all__ = [
     "chord_plot",
     "circle_plot",
     "compare_interactions",
+    "compare_networks",
     "contribution",
     "diff_circle_plot",
     "diff_dotplot",
@@ -27,9 +36,14 @@ __all__ = [
     "info_flow",
     "network_heatmap",
     "rewiring_scatter",
+    "set_style",
     "signaling_changes_scatter",
     "signaling_roles_heatmap",
     "signaling_roles_network",
     "signaling_roles_scatter",
+    "spatial_cells",
+    "spatial_coexpression",
+    "spatial_feature",
+    "spatial_network",
     "spatial_signal",
 ]

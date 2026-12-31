@@ -20,4 +20,17 @@
 ## `stc.tl.aggregate_pathways`
 
 - `method`: `"noisy_or"` (default), `"cellchat_sum"`, `"sum"`, `"max"`, or `"mean"`.
-- `score_col`: primary LR score column to aggregate (default `"ortho_score"`).
+- `score_col`: primary LR score column to aggregate (default: `"spatial_ortho_score"` for spatial results, else `"ortho_score"`).
+
+## `stc.tl.compare_conditions`
+
+- `donor_key`: optional donor column for pseudobulk tests + BH FDR.
+- `expr_prop`: minimum fraction of expressing cells, to be met in at least one condition (default `0.0`).
+- `min_cells`: minimum cells per cell type and condition (default `5`); below it, the cell type counts as absent in that condition and a warning names it.
+- `n_draws`, `seed`: number of equal-size cell subsets to average over (default `20`) and random seed.
+
+## Spatial data
+
+- `spatial_key`: coordinates in `adata.obsm`.
+- `spatial_range`: `"auto"`, one range, or `(contact, secreted)` in coordinate units.
+- `sample_key`: column in `adata.obs` with the tissue section; needed for data with several sections.

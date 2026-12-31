@@ -1,6 +1,7 @@
 import anndata as ad
 import numpy as np
 import pandas as pd
+import pytest
 import scipy.sparse as sp
 
 import sctruechat as stc
@@ -33,6 +34,27 @@ def test_cell_count_invariance():
     assert abs(bb["natmi_spec"] - ss["natmi_spec"]) < 1e-4
 
 
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("rank_scope", ["interaction", "global"])
+def test_equal_expression_gives_equal_ortho_scores(dtype, rank_scope):
+    """Rounding errors of the means depend on the cell number and must not be ranked."""
+    cells = np.random.default_rng(0).exponential(0.3, size=(5, 602)).astype(dtype)
+    repeats = {"Big": 400, "Mid": 60, "Small": 7}
+    X = np.vstack([np.tile(cells, (n, 1)) for n in repeats.values()])
+    ct = np.repeat(list(repeats), [5 * n for n in repeats.values()])
+    genes = ["LIG", "REC", *(f"G{i}" for i in range(600))]
+    obs = pd.DataFrame({"ct": ct, "cond": "a"}, index=[f"c{i}" for i in range(len(ct))])
+    adata = ad.AnnData(sp.csr_matrix(X), obs, pd.DataFrame(index=genes))
+    resource = pd.DataFrame({"ligand": ["LIG"], "receptor": ["REC"], "pathway_name": ["PW"]})
+    lr = stc.tl.communicate(adata, "ct", resource, rank_scope=rank_scope)
+    assert np.ptp(lr["ortho_score"]) < 1e-12
+
+    both = ad.concat([adata, adata], index_unique="-")
+    both.obs["cond"] = np.repeat(["a", "b"], adata.n_obs)
+    diff = stc.tl.compare_conditions(both, "ct", "cond", "a", "b", resource)["lr"]
+    assert np.ptp(diff[["ortho_score_a", "ortho_score_b"]].to_numpy()) < 1e-12
+
+
 def test_compare_conditions_disjoint_cell_types(synthetic_adata):
     """Cell types present in only one condition must not trigger ZeroDivisionError."""
     adata = synthetic_adata.copy()
@@ -46,7 +68,6 @@ def test_compare_conditions_disjoint_cell_types(synthetic_adata):
         condition_key="condition",
         condition_a="ctrl",
         condition_b="stim",
-        pooled_reference=True,
         resource="sctruechat_human",
     )
     assert not diff["lr"].empty
@@ -118,3 +139,39 @@ def test_rank_scope_global_and_ligand_only_lfc(synthetic_adata):
         resource="sctruechat_human",
     )
     assert "log2fc_ligand" in diff["lr"].columns
+
+
+def test_plotting_sources_targets_subset(synthetic_adata):
+    """Verify global and single-string / list sources & targets filtering across pl functions."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    ctrl = synthetic_adata[synthetic_adata.obs["condition"] == "ctrl"].copy()
+    stc.tl.communicate(ctrl, groupby="cell_type", resource="sctruechat_human")
+    diff = stc.tl.compare_conditions(
+        synthetic_adata,
+        groupby="cell_type",
+        condition_key="condition",
+        condition_a="ctrl",
+        condition_b="stim",
+        resource="sctruechat_human",
+    )
+
+    for obj in [
+        stc.pl.compare_interactions(diff["lr"], sources="Mono", targets=["T_cell", "Mono"]),
+        stc.pl.info_flow(diff["pathway"], sources="Mono", targets="T_cell"),
+        stc.pl.diff_heatmap(diff["pathway"], sources=["Mono", "T_cell"], targets="T_cell"),
+        stc.pl.network_heatmap(ctrl, sources="Mono", targets=["T_cell", "Mono"]),
+        stc.pl.chord_plot(ctrl, sources="Mono", targets=["T_cell", "Mono"]),
+    ]:
+        assert isinstance(obj, plt.Figure)
+        plt.close(obj)
+
+    for ax in [
+        stc.pl.circle_plot(ctrl, sources="Mono", targets="T_cell"),
+        stc.pl.diff_circle_plot(diff["pathway"], sources="Mono", targets=["T_cell", "Mono"]),
+    ]:
+        assert isinstance(ax, plt.Axes)
+        plt.close(ax.figure)

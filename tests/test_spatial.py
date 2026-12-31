@@ -5,6 +5,7 @@ import anndata as ad
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import pytest
 import scipy.sparse as sp
 
 import sctruechat as stc
@@ -96,3 +97,34 @@ def test_spatial_local_scores_and_plot():
     fig = stc.pl.spatial_signal(adata, interaction="TNF_TNFRSF1A", groupby="ct", spatial_key="spatial")
     assert isinstance(fig, plt.Figure)
     plt.close(fig)
+
+
+@pytest.fixture
+def spatial_result():
+    adata = _make_spatial_adata()
+    stc.tl.communicate(adata, groupby="ct", spatial_key="spatial")
+    yield adata
+    plt.close("all")
+
+
+@pytest.mark.parametrize(
+    "plot",
+    [
+        lambda a: stc.pl.spatial_cells(a, "ct"),
+        lambda a: stc.pl.spatial_cells(a, "ct", highlight=["A"], spot_size=5),
+        lambda a: stc.pl.spatial_network(a),
+        lambda a: stc.pl.spatial_network(a, pathway="TNF", top_edges=None),
+        lambda a: stc.pl.spatial_feature(a, ["TNF", "CD40", "BG_1", "BG_2", "BG_3"]),
+        lambda a: stc.pl.spatial_coexpression(a, "TNF_TNFRSF1A", cutoff=1.0),
+        lambda a: stc.pl.spatial_signal(a, "TNF_TNFRSF1A", score="receiving"),
+    ],
+)
+def test_spatial_plots_render(spatial_result, plot):
+    out = plot(spatial_result)
+    (out if isinstance(out, plt.Figure) else out.figure).canvas.draw()
+
+
+def test_lr_plots_drop_spatially_blocked_pairs(spatial_result):
+    fig = stc.pl.dotplot(spatial_result, sources=["A"], pathways="TNF")
+    receivers = [t.get_text() for t in fig.axes[0].get_xticklabels()]
+    assert "B" in receivers and "C" not in receivers

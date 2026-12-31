@@ -7,7 +7,7 @@ import pandas as pd
 from matplotlib.colors import Colormap, Normalize
 
 from ._data import cell_types, edge_matrix, get_table, subset
-from ._style import COND_COLORS, DIFF_CMAP, INK, get_palette, pub_style, text_width
+from ._style import INK, current_style, get_palette, pub_style, text_width
 
 
 def _bars(ax: plt.Axes, values: np.ndarray, colors: list[str] | str, horizontal: bool) -> None:
@@ -16,7 +16,7 @@ def _bars(ax: plt.Axes, values: np.ndarray, colors: list[str] | str, horizontal:
     draw = ax.barh if horizontal else ax.bar
     size = {"height": 0.72} if horizontal else {"width": 0.72}
     if values.ndim == 2:
-        for col, color in zip(values.T, COND_COLORS):
+        for col, color in zip(values.T, current_style().cond):
             draw(pos, col, color=color, **size)
         (ax.axvline if horizontal else ax.axhline)(0, color=INK, lw=0.5)
     else:
@@ -130,8 +130,10 @@ def network_heatmap(
     data: pd.DataFrame | ad.AnnData,
     *,
     pathway: str | None = None,
+    sources: str | list[str] | None = None,
+    targets: str | list[str] | None = None,
     score_col: str = "pathway_score",
-    cmap: str = "Reds",
+    cmap: str | Colormap | None = None,
     annotate: bool = False,
     palette: dict[str, str] | list[str] | None = None,
     key: str = "sctruechat",
@@ -139,15 +141,19 @@ def network_heatmap(
 ) -> plt.Figure:
     """Sender x receiver communication heatmap (CellChat ``netVisual_heatmap``).
 
-    Top and right bars give total incoming and outgoing strength.
+    Top and right bars give total incoming and outgoing strength. Pass ``sources``
+    and/or ``targets`` to zoom into specific sender/receiver clusters.
     """
     df = get_table(data, "pathway_res", key)
     cells = cell_types(df)
     colors = get_palette(cells, palette)
-    mat = edge_matrix(subset(df, pathways=pathway), score_col, cells)
+    sub = subset(df, pathways=pathway, sources=sources, targets=targets)
+    row_cells = [sources] if isinstance(sources, str) else list(sources) if sources is not None else cells
+    col_cells = [targets] if isinstance(targets, str) else list(targets) if targets is not None else cells
+    mat = edge_matrix(sub, score_col, cells, row_cells=row_cells, col_cells=col_cells)
     return _annotated_heatmap(
         mat,
-        cmap=cmap,
+        cmap=cmap or current_style().heat,
         norm=Normalize(0, float(mat.to_numpy().max()) or 1.0),
         title=f"{pathway or 'Aggregated'} signaling network",
         cbar_label="Communication score",
@@ -167,26 +173,32 @@ def diff_heatmap(
     pathway_diff: pd.DataFrame,
     *,
     pathway: str | None = None,
+    sources: str | list[str] | None = None,
+    targets: str | list[str] | None = None,
     metric: str = "delta_pathway",
-    cmap: str | Colormap = DIFF_CMAP,
+    cmap: str | Colormap | None = None,
     annotate: bool = False,
     palette: dict[str, str] | list[str] | None = None,
     figsize: tuple[float, float] | None = None,
 ) -> plt.Figure:
     """Differential sender x receiver heatmap, B vs. A (CellChat ``netVisual_heatmap``).
 
-    The color scale is symmetric around zero. Marginal bars show gained (red) and lost
-    (blue) signaling separately, so opposite changes do not cancel out.
+    The color scale is symmetric around zero. Marginal bars show gained and lost signaling
+    separately, so opposite changes do not cancel out. Pass ``sources`` and/or ``targets``
+    to zoom into specific sender/receiver clusters.
     """
     df = get_table(pathway_diff, "pathway_diff", "")
     cells = cell_types(df)
     colors = get_palette(cells, palette)
-    mat = edge_matrix(subset(df, pathways=pathway), metric, cells)
+    sub = subset(df, pathways=pathway, sources=sources, targets=targets)
+    row_cells = [sources] if isinstance(sources, str) else list(sources) if sources is not None else cells
+    col_cells = [targets] if isinstance(targets, str) else list(targets) if targets is not None else cells
+    mat = edge_matrix(sub, metric, cells, row_cells=row_cells, col_cells=col_cells)
     vmax = float(mat.abs().to_numpy().max()) or 1.0
     loss, gain = mat.clip(upper=0), mat.clip(lower=0)
     return _annotated_heatmap(
         mat,
-        cmap=cmap,
+        cmap=cmap or current_style().diff,
         norm=Normalize(-vmax, vmax),
         title=f"{pathway or 'Aggregated'} differential signaling",
         cbar_label="Change in score" if metric == "delta_pathway" else metric,
@@ -207,7 +219,7 @@ def signaling_roles_heatmap(
     *,
     pattern: str = "outgoing",
     top_n: int = 20,
-    cmap: str | None = None,
+    cmap: str | Colormap | None = None,
     palette: dict[str, str] | list[str] | None = None,
     key: str = "sctruechat",
     figsize: tuple[float, float] | None = None,
@@ -217,21 +229,17 @@ def signaling_roles_heatmap(
     Colors are scaled per pathway; bars give the unscaled totals of the displayed pathways.
     ``pattern`` is ``"outgoing"``, ``"incoming"`` or ``"overall"``.
     """
-    patterns = {
-        "outgoing": ("sender", "BuGn"),
-        "incoming": ("receiver", "GnBu"),
-        "overall": ("influencer", "OrRd"),
-    }
+    patterns = {"outgoing": "sender", "incoming": "receiver", "overall": "influencer"}
     if pattern not in patterns:
         raise ValueError(f"Unknown pattern {pattern!r}. Choose from {sorted(patterns)}.")
-    role, default_cmap = patterns[pattern]
+    role = patterns[pattern]
     df = get_table(data, "signaling_roles", key)
     raw = df.pivot_table(index="pathway_name", columns="cell_type", values=role, fill_value=0.0)
     raw = raw.loc[raw.sum(axis=1).nlargest(top_n).index]
     row_max = raw.max(axis=1)
     return _annotated_heatmap(
         raw.div(row_max.where(row_max > 0, 1.0), axis=0),
-        cmap=cmap or default_cmap,
+        cmap=cmap or getattr(current_style(), pattern),
         norm=Normalize(0, 1),
         title=f"{pattern.capitalize()} signaling patterns",
         cbar_label="Relative strength",
@@ -247,7 +255,7 @@ def signaling_roles_network(
     data: pd.DataFrame | ad.AnnData,
     *,
     pathway: str,
-    cmap: str = "BuGn",
+    cmap: str | Colormap | None = None,
     palette: dict[str, str] | list[str] | None = None,
     key: str = "sctruechat",
     figsize: tuple[float, float] | None = None,
@@ -266,7 +274,7 @@ def signaling_roles_network(
     mat.index = [r.capitalize() for r in roles]
     return _annotated_heatmap(
         mat,
-        cmap=cmap,
+        cmap=cmap or current_style().outgoing,
         norm=Normalize(0, 1),
         title=f"{pathway} signaling roles",
         cbar_label="Importance",

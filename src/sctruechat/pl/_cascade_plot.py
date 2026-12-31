@@ -61,6 +61,9 @@ def cascade_sankey(
     cascades: dict[str, pd.DataFrame] | pd.DataFrame,
     *,
     primary_pathway: str | None = None,
+    sources: str | list[str] | None = None,
+    mediators: str | list[str] | None = None,
+    targets: str | list[str] | None = None,
     top_n: int = 18,
     palette: dict[str, str] | list[str] | None = None,
     figsize: tuple[float, float] = (6.8, 4.2),
@@ -69,12 +72,22 @@ def cascade_sankey(
     """Alluvial diagram of 2-hop cascades: sender (ligand), mediator (relay ligand), target.
 
     Blocks are colored by cell type, consistently across the three columns. Each ribbon
-    takes the color of the cell type sending that hop.
+    takes the color of the cell type sending that hop. Pass ``sources``, ``mediators``,
+    or ``targets`` to filter to specific clusters.
     """
     full = cascades["paths"] if isinstance(cascades, dict) else cascades
-    df = full if primary_pathway is None else full[full["primary_pathway"] == primary_pathway]
+    df = full.copy()
+    if primary_pathway is not None:
+        df = df[df["primary_pathway"] == primary_pathway]
+    for col, keep in (("source", sources), ("mediator", mediators), ("target", targets)):
+        if keep is not None:
+            keep_list = [keep] if isinstance(keep, str) else list(keep)
+            df = df[df[col].astype(str).isin(keep_list)]
     if df.empty:
-        raise ValueError(f"No 2-hop cascade paths found for primary_pathway={primary_pathway!r}.")
+        raise ValueError(
+            f"No 2-hop cascade paths found for primary_pathway={primary_pathway!r}, "
+            f"sources={sources}, mediators={mediators}, targets={targets}."
+        )
     df = df.nlargest(top_n, "cascade_score").astype(
         {c: str for c in ("source", "primary_ligand", "mediator", "relay_ligand", "target")}
     )

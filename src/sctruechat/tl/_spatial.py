@@ -6,10 +6,26 @@ import pandas as pd
 import scipy.sparse as sp
 from scipy.spatial import cKDTree
 
-from ..db import load_resource
+from ..db import load_cofactors, load_resource
+from ..db._resource import _infer_species
+from ._expression import aggregate_complex, cofactor_factor
 
 
-def auto_spatial_ranges(coords: np.ndarray) -> tuple[float, float]:
+def sample_labels(adata: ad.AnnData, sample_key: str | None) -> np.ndarray:
+    """Integer section code of each cell; one section if ``sample_key`` is ``None``."""
+    if sample_key is None:
+        return np.zeros(adata.n_obs, dtype=np.int64)
+    if sample_key not in adata.obs:
+        raise KeyError(f"Column {sample_key!r} not found in adata.obs.")
+    codes = pd.factorize(adata.obs[sample_key])[0]
+    if (codes < 0).any():
+        raise ValueError(f"adata.obs[{sample_key!r}] has missing values.")
+    return codes
+
+
+def auto_spatial_ranges(
+    coords: np.ndarray, samples: np.ndarray | None = None
+) -> tuple[float, float]:
     """Infer coordinate-scale-invariant contact and secreted ranges from 1-NN spacing.
 
     Uses the median distance to each cell/spot's nearest neighbor ``d_nn`` as
@@ -20,10 +36,10 @@ def auto_spatial_ranges(coords: np.ndarray) -> tuple[float, float]:
     pts = np.asarray(coords, dtype=np.float64)
     if pts.ndim != 2 or pts.shape[0] < 2:
         raise ValueError("Spatial coordinates must be a 2D array with at least 2 observations.")
-    tree = cKDTree(pts)
-    dists, _ = tree.query(pts, k=2)
-    nn1 = dists[:, 1]
-    pos_nn = nn1[nn1 > 0]
+    samples = np.zeros(len(pts), dtype=np.int64) if samples is None else samples
+    sections = [pts[samples == s] for s in np.unique(samples)]
+    nn1 = np.concatenate([cKDTree(p).query(p, k=2)[0][:, 1] for p in sections])
+    pos_nn = nn1[(nn1 > 0) & np.isfinite(nn1)]
     d_nn = float(np.median(pos_nn)) if len(pos_nn) > 0 else 1.0
     return 1.8 * d_nn, 6.0 * d_nn
 
@@ -32,21 +48,28 @@ def build_spatial_kernel(
     coords: np.ndarray,
     radius: float,
     *,
+    samples: np.ndarray | None = None,
     sigma: float | None = None,
     include_self: bool = False,
 ) -> sp.csr_matrix:
-    """Build a truncated Gaussian spatial kernel matrix in ``O(N log N)`` via ``cKDTree``."""
+    """Build a truncated Gaussian spatial kernel matrix in ``O(N log N)`` via ``cKDTree``.
+
+    Only cells with the same ``samples`` value (tissue section) are neighbors.
+    """
     pts = np.asarray(coords, dtype=np.float64)
     n = pts.shape[0]
     if radius <= 0:
         raise ValueError(f"radius must be positive, got {radius}.")
     sig = (radius / 2.0) if sigma is None else float(sigma)
 
-    tree = cKDTree(pts)
-    dist_coo = tree.sparse_distance_matrix(tree, max_distance=radius, output_type="coo_matrix")
-    rows = dist_coo.row
-    cols = dist_coo.col
-    d = dist_coo.data
+    samples = np.zeros(n, dtype=np.int64) if samples is None else samples
+    parts = []
+    for s in np.unique(samples):
+        idx = np.flatnonzero(samples == s)
+        tree = cKDTree(pts[idx])
+        coo = tree.sparse_distance_matrix(tree, max_distance=radius, output_type="coo_matrix")
+        parts.append((idx[coo.row], idx[coo.col], coo.data))
+    rows, cols, d = (np.concatenate(p) for p in zip(*parts))
 
     if not include_self:
         keep = rows != cols
@@ -66,13 +89,14 @@ def spatial_proximity_matrix(
     cell_types: list[str],
     radius: float,
     *,
+    samples: np.ndarray | None = None,
     include_self: bool = False,
 ) -> np.ndarray:
     """Compute an abundance-invariant ``(n_ct x n_ct)`` spatial proximity weight matrix in ``[0, 1]``.
 
     For each source cell ``i`` in cell type ``s``, computes the kernel-weighted
     neighborhood composition ``P(t | s, d <= radius)``, divides by the baseline
-    tissue fraction ``pi_t = n_t / N`` to obtain the spatial contact enrichment
+    tissue fraction ``pi_t = n_t / N`` (within the section of each cell) to obtain the spatial contact enrichment
     ratio ``E_{s,t}``, and maps smoothly to ``[0, 1]`` via ``E / (1 + E)``:
 
     - ``0.0`` when cell types ``s`` and ``t`` have zero neighbors within ``radius``
@@ -85,11 +109,12 @@ def spatial_proximity_matrix(
     pts_v = np.asarray(coords, dtype=np.float64)[valid_mask]
     codes = np.array([ct_to_idx[c] for c in labels[valid_mask]], dtype=np.int64)
     n_v = len(codes)
+    samples = np.zeros(n_v, dtype=np.int64) if samples is None else samples[valid_mask]
 
     if n_v < 2:
         return np.zeros((n_ct, n_ct), dtype=np.float64)
 
-    K = build_spatial_kernel(pts_v, radius=radius, include_self=include_self)
+    K = build_spatial_kernel(pts_v, radius=radius, samples=samples, include_self=include_self)
 
     # Row-normalize K so each cell with >=1 neighbor contributes total weight 1
     row_sum = np.asarray(K.sum(axis=1)).ravel()
@@ -106,8 +131,11 @@ def spatial_proximity_matrix(
     raw_sum = (M.T @ (K_norm @ M)).toarray()
     cond_prob = raw_sum / np.maximum(ct_counts[:, None], 1.0)
 
-    pi_t = ct_counts / float(n_v)
-    enrichment = np.where(pi_t[None, :] > 0, cond_prob / np.maximum(pi_t[None, :], 1e-12), 0.0)
+    # Expected under random mixing within each section, averaged over the cells of type s
+    per_section = pd.crosstab(samples, codes).reindex(columns=range(n_ct), fill_value=0).to_numpy()
+    fractions = per_section / per_section.sum(axis=1, keepdims=True)
+    expected = per_section.T @ fractions / np.maximum(ct_counts[:, None], 1.0)
+    enrichment = np.where(expected > 0, cond_prob / np.maximum(expected, 1e-12), 0.0)
     return enrichment / (1.0 + enrichment)
 
 
@@ -116,12 +144,14 @@ def spatial_local_scores(
     interaction: str,
     *,
     spatial_key: str = "spatial",
+    sample_key: str | None = None,
     resource: str | pd.DataFrame = "sctruechat_human",
     layer: str | None = None,
     use_raw: bool = False,
     radius: float | None = None,
     include_self: bool = False,
     complex_policy: str = "min",
+    use_cofactors: bool = True,
 ) -> pd.DataFrame:
     """Compute per-cell/spot local spatial LR coupling scores for a single interaction.
 
@@ -131,6 +161,9 @@ def spatial_local_scores(
     - ``sending_score``: :math:`L_i \\cdot (W_{\\text{norm}} R)_i` (ligand cells adjacent to receptors)
     - ``receiving_score``: :math:`R_i \\cdot (W_{\\text{norm}} L)_i` (receptor cells adjacent to ligands)
     - ``local_score``: ``0.5 * (sending_score + receiving_score)``
+
+    As in :func:`communicate`, expression is modulated by CellChatDB cofactors
+    (``use_cofactors``), and with ``sample_key`` only cells of the same section are neighbors.
     """
     if spatial_key not in adata.obsm:
         raise KeyError(f"Key {spatial_key!r} not found in adata.obsm.")
@@ -156,29 +189,29 @@ def spatial_local_scores(
         if g not in gene_to_idx:
             raise KeyError(f"Subunit gene {g!r} for {interaction!r} not found in adata.var_names.")
 
-    def _extract_complex(subunits: tuple[str, ...]) -> np.ndarray:
-        ids = [gene_to_idx[g] for g in subunits]
-        sub = X[:, ids]
-        arr = sub.toarray() if sp.issparse(sub) else np.asarray(sub)
-        arr = np.asarray(arr, dtype=np.float64)
-        if arr.shape[1] == 1:
-            return arr[:, 0]
-        if complex_policy == "min":
-            return arr.min(axis=1)
-        if complex_policy == "gmean":
-            return np.exp(np.mean(np.log(np.maximum(arr, 0.0) + 1e-12), axis=1)) - 1e-12
-        return arr.mean(axis=1)
+    species = _infer_species(resource)
+    cofactors = load_cofactors(species) if (use_cofactors and species is not None) else {}
 
-    lig_vec = _extract_complex(row["ligand_subunits"])
-    rec_vec = _extract_complex(row["receptor_subunits"])
+    def _expression(subunits: tuple[str, ...], positive: str, negative: str) -> np.ndarray:
+        groups = [cofactors.get(positive, ()), cofactors.get(negative, ())]
+        genes = sorted({*subunits, *(g for grp in groups for g in grp if g in gene_to_idx)})
+        sub = X[:, [gene_to_idx[g] for g in genes]]
+        arr = np.asarray(sub.toarray() if sp.issparse(sub) else sub, dtype=np.float64)
+        idx = {g: i for i, g in enumerate(genes)}
+        expr = aggregate_complex(arr[:, [idx[g] for g in subunits]].T, complex_policy)
+        return expr * cofactor_factor(arr, idx, cofactors, positive, negative)
+
+    lig_vec = _expression(row["ligand_subunits"], row["agonist"], row["antagonist"])
+    rec_vec = _expression(row["receptor_subunits"], row["co_A_receptor"], row["co_I_receptor"])
 
     coords = np.asarray(adata.obsm[spatial_key], dtype=np.float64)
+    samples = sample_labels(adata, sample_key)
     if radius is None:
-        c_r, s_r = auto_spatial_ranges(coords)
+        c_r, s_r = auto_spatial_ranges(coords, samples)
         ann = str(row["annotation"])
         radius = c_r if ann in {"Cell-Cell Contact", "ECM-Receptor"} else s_r
 
-    K = build_spatial_kernel(coords, radius=float(radius), include_self=include_self)
+    K = build_spatial_kernel(coords, float(radius), samples=samples, include_self=include_self)
     row_sum = np.asarray(K.sum(axis=1)).ravel()
     inv_row = np.where(row_sum > 0, 1.0 / np.maximum(row_sum, 1e-12), 0.0)
     W = sp.diags(inv_row) @ K

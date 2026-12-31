@@ -11,20 +11,25 @@ def _noisy_or(values: np.ndarray) -> float:
     return float(1.0 - np.prod(1.0 - clipped))
 
 
+def lr_score(lr_df: pd.DataFrame) -> str:
+    """Default score of an L-R table: distance-weighted if it was computed with coordinates."""
+    return "spatial_ortho_score" if "spatial_ortho_score" in lr_df else "ortho_score"
+
+
 def aggregate_pathways(
     lr_res: pd.DataFrame | ad.AnnData,
     *,
     method: str = "noisy_or",
-    score_col: str = "ortho_score",
+    score_col: str | None = None,
     key: str = "sctruechat",
 ) -> pd.DataFrame:
     """Aggregate LR-level communication scores to signaling pathways.
 
     Integrates CellChat's pathway-level communication abstraction
-    (``computeCommunProbPathway``) with size-invariant probability pooling:
+    (``computeCommunProbPathway``):
 
     - ``"noisy_or"`` (default): :math:`1 - \\prod_i (1 - s_i)`, bounded in
-      ``[0, 1]`` and immune to inflation from pathways with many redundant LRs.
+      ``[0, 1]``; approaches 1 for pathways with many LR pairs.
     - ``"cellchat_sum"`` / ``"sum"``: native CellChat additive pooling.
     - ``"max"`` / ``"mean"``: strongest or average LR per pathway.
 
@@ -37,7 +42,8 @@ def aggregate_pathways(
         Aggregation operator: ``"noisy_or"`` (default), ``"cellchat_sum"``,
         ``"sum"``, ``"max"``, or ``"mean"``.
     score_col
-        Primary score column to aggregate (default ``"ortho_score"``).
+        Score column to aggregate. Defaults to ``"spatial_ortho_score"`` for spatial results
+        and ``"ortho_score"`` otherwise.
     key
         Key in ``adata.uns`` when an ``AnnData`` object is passed.
 
@@ -52,6 +58,7 @@ def aggregate_pathways(
         lr_df = adata_ref.uns[key]["lr_res"]
     else:
         lr_df = lr_res
+    score_col = score_col or lr_score(lr_df)
 
     if lr_df.empty:
         out = pd.DataFrame(

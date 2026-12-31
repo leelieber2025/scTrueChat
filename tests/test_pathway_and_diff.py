@@ -29,7 +29,6 @@ def test_compare_conditions_pooled_and_donor_pseudobulk(synthetic_adata):
         condition_a="ctrl",
         condition_b="stim",
         donor_key="donor",
-        pooled_reference=True,
         min_cells=3,
         resource="sctruechat_human",
     )
