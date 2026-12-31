@@ -7,7 +7,6 @@
 [![CI](https://github.com/leelieber2025/scTrueChat/actions/workflows/tests.yml/badge.svg)](https://github.com/leelieber2025/scTrueChat/actions/workflows/tests.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25843082.svg)](https://doi.org/10.5281/zenodo.25843082)
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25843082.svg)](https://doi.org/10.5281/zenodo.25843082)
 
 Pure-Python cell-cell communication (CCC) analysis for single-cell and spatial
 transcriptomics.
@@ -60,25 +59,6 @@ stc.pl.info_flow(diff["pathway"])
 - [User Guide (Method, Parameters, Outputs)](https://sctruechat.readthedocs.io/en/latest/user_guide/index.html)
 - [API Reference](https://sctruechat.readthedocs.io/en/latest/api/index.html)
 - [FAQ](https://sctruechat.readthedocs.io/en/latest/faq.html)
-
-## Citation
-
-To cite all versions of scTrueChat, use the concept DOI
-[10.5281/zenodo.25843082](https://doi.org/10.5281/zenodo.25843082). It represents every
-version and always resolves to the latest one.
-
-```bibtex
-@software{li_sctruechat,
-  author  = {Li, Zhao},
-  title   = {scTrueChat: Perturbation-calibrated cell-cell communication via orthogonal row-column normalization},
-  url     = {https://github.com/leelieber2025/scTrueChat},
-  doi     = {10.5281/zenodo.25843082}
-}
-```
-
-To cite the exact version you ran, use its version-specific DOI from the
-[Zenodo record](https://doi.org/10.5281/zenodo.25843082) instead. See `CITATION.cff` for
-machine-readable metadata.
 
 ## Citation
 
