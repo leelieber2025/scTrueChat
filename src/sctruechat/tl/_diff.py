@@ -67,35 +67,99 @@ def _add_donor_stats(
     values: np.ndarray,
     donors_a: list[str],
     donors_b: list[str],
+    *,
+    paired: bool | str = "auto",
 ) -> pd.DataFrame:
-    """Add ``pvalue`` and ``fdr``. ``values`` is ``(n_rows, n_a + n_b)``, NaN = not measured."""
-    values = np.log1p(values)
-    shared = sorted(set(donors_a) & set(donors_b))
-    paired = len(shared) >= 3
-    if not paired and min(len(donors_a), len(donors_b)) < 4:
+    """Add per-edge donor-level ``pvalue``, ``fdr``, and replicate diagnostics.
+
+    Evaluates donor availability and pairing on each ``(source, target)`` edge independently
+    so partial missingness on one edge does not distort other edges.
+    """
+    if paired not in ("auto", True, False):
+        raise ValueError(f"paired must be 'auto', True, or False; got {paired!r}.")
+    values = np.log1p(np.maximum(values, 0.0))
+    n_a_tot = len(donors_a)
+    va_all = values[:, :n_a_tot]
+    vb_all = values[:, n_a_tot:]
+
+    b_index = {d: i for i, d in enumerate(donors_b)}
+    a_index = {d: i for i, d in enumerate(donors_a)}
+    shared_all = sorted(set(donors_a) & set(donors_b))
+
+    if paired is False and min(len(donors_a), len(donors_b)) < 4:
         warnings.warn(
             f"Only {len(donors_a)} vs {len(donors_b)} unpaired donors; statistical power after "
             "multiple-testing correction is limited.",
             UserWarning,
             stacklevel=3,
         )
-    cols_a = [donors_a.index(d) for d in shared] if paired else list(range(len(donors_a)))
-    cols_b = [donors_b.index(d) for d in shared] if paired else list(range(len(donors_b)))
-    a, b = values[:, cols_a], values[:, [len(donors_a) + i for i in cols_b]]
+    elif paired == "auto" and len(shared_all) < 3 and min(len(donors_a), len(donors_b)) < 4:
+        warnings.warn(
+            f"Only {len(donors_a)} vs {len(donors_b)} unpaired donors; statistical power after "
+            "multiple-testing correction is limited.",
+            UserWarning,
+            stacklevel=3,
+        )
 
-    pvals = np.full(len(table), np.nan)
-    # Which donors are measured depends only on the cell-type pair
+    n_rows = len(table)
+    pvals = np.full(n_rows, np.nan)
+    n_da = np.zeros(n_rows, dtype=np.int64)
+    n_db = np.zeros(n_rows, dtype=np.int64)
+    n_pr = np.zeros(n_rows, dtype=np.int64)
+    methods = np.full(n_rows, "not_tested", dtype=object)
+    warned_partial = False
+
     for idx in table.groupby(["source", "target"], observed=True).indices.values():
-        ok_a, ok_b = ~np.isnan(a[idx[0]]), ~np.isnan(b[idx[0]])
-        if paired:
-            ok_a = ok_b = ok_a & ok_b
-        if min(ok_a.sum(), ok_b.sum()) >= (3 if paired else 2):
-            pvals[idx] = _donor_test(a[idx][:, ok_a], b[idx][:, ok_b], paired)
+        ok_a = ~np.isnan(va_all[idx[0]])
+        ok_b = ~np.isnan(vb_all[idx[0]])
+        avail_a = [donors_a[i] for i in np.flatnonzero(ok_a)]
+        avail_b = [donors_b[i] for i in np.flatnonzero(ok_b)]
+        edge_shared = sorted(set(avail_a) & set(avail_b))
+
+        n_da[idx] = len(avail_a)
+        n_db[idx] = len(avail_b)
+        n_pr[idx] = len(edge_shared)
+
+        use_paired = (paired is True) or (paired == "auto" and len(edge_shared) >= 3)
+        if use_paired:
+            if len(edge_shared) >= 3:
+                ca = [a_index[d] for d in edge_shared]
+                cb = [b_index[d] for d in edge_shared]
+                pvals[idx] = _donor_test(va_all[idx][:, ca], vb_all[idx][:, cb], paired=True)
+                methods[idx] = "paired_t"
+        else:
+            # Unpaired Welch t-test: avoid treating partially overlapping donors as independent
+            if paired == "auto" and 0 < len(edge_shared) < 3:
+                if not warned_partial:
+                    warnings.warn(
+                        "Some cell-type pairs have partial donor overlap (< 3 paired donors); "
+                        "testing only non-overlapping donors with Welch t-test (pass paired=True "
+                        "or paired=False to override).",
+                        UserWarning,
+                        stacklevel=3,
+                    )
+                    warned_partial = True
+                ind_a = [a_index[d] for d in avail_a if d not in edge_shared]
+                ind_b = [b_index[d] for d in avail_b if d not in edge_shared]
+            else:
+                ind_a = [a_index[d] for d in avail_a]
+                ind_b = [b_index[d] for d in avail_b]
+            if len(ind_a) >= 2 and len(ind_b) >= 2:
+                pvals[idx] = _donor_test(va_all[idx][:, ind_a], vb_all[idx][:, ind_b], paired=False)
+                methods[idx] = "welch_t"
+
     tested = ~np.isnan(pvals)
-    fdr = np.full(len(table), np.nan)
+    fdr = np.full(n_rows, np.nan)
     if tested.any():
         fdr[tested] = false_discovery_control(np.clip(pvals[tested], 0.0, 1.0), method="bh")
-    return table.assign(pvalue=pvals, fdr=fdr)
+    return table.assign(
+        pvalue=pvals,
+        fdr=fdr,
+        n_donors_a=n_da,
+        n_donors_b=n_db,
+        n_paired=n_pr,
+        test_method=methods,
+    )
 
 
 def compare_conditions(
@@ -107,6 +171,8 @@ def compare_conditions(
     resource: str | pd.DataFrame = "sctruechat_human",
     *,
     donor_key: str | None = None,
+    paired: bool | str = "auto",
+    test_metric: str = "natmi_spec",
     pseudo_replicates: int | None = None,
     layer: str | None = None,
     use_raw: bool = False,
@@ -179,6 +245,8 @@ def compare_conditions(
         raise ValueError(f"Column {condition_key!r} in adata.obs contains missing (NaN) values.")
     if str(condition_a) == str(condition_b):
         raise ValueError(f"condition_a and condition_b must differ, got {condition_a!r}.")
+    if test_metric not in {"natmi_spec", "lr_mean"}:
+        raise ValueError(f"Unknown test_metric {test_metric!r}. Choose from 'natmi_spec', 'lr_mean'.")
     if donor_key is not None and donor_key not in adata.obs.columns:
         raise KeyError(f"Column {donor_key!r} not found in adata.obs.")
     if n_draws < 1:
@@ -279,7 +347,7 @@ def compare_conditions(
     glob_n_by_gene = n_expr_ct_gene.sum(axis=0)
     ct_min_expr = adaptive_min_cells(n_mat.sum(axis=0), min_expr_cells)
 
-    records, row_ids = [], []
+    records, row_ids, row_refs = [], [], {}
     for i, row in enumerate(rows):
         l_ids = [gene_to_idx[g] for g in row.ligand_subunits]
         r_ids = [gene_to_idx[g] for g in row.receptor_subunits]
@@ -307,6 +375,7 @@ def compare_conditions(
 
         l_col, l_row, l_ref = v3b_side_ref(means_pool, l_ids, cf_l_pool)
         r_col, r_row, r_ref = v3b_side_ref(means_pool, r_ids, cf_r_pool)
+        row_refs[i] = (l_ids, r_ids, l_col, l_row, r_col, r_row)
         l_spec = v3b_side_score(means, l_ids, cf_l, ref=(l_col, l_row))
         r_spec = v3b_side_score(means, r_ids, cf_r, ref=(r_col, r_row))
 
@@ -390,6 +459,7 @@ def compare_conditions(
             donor = adata.obs[donor_key].astype(str).to_numpy()
             valid_d = adata.obs[donor_key].notna().to_numpy()
             donors = [sorted(set(donor[m & valid_d])) for m in in_cond]
+            eff_paired = paired
         else:
             warnings.warn(
                 f"Using {pseudo_replicates} random pseudo-replicates per condition × cell type; "
@@ -397,26 +467,60 @@ def compare_conditions(
                 UserWarning,
                 stacklevel=2,
             )
-            gk = np.where(in_cond[0], "a|", np.where(in_cond[1], "b|", "o|")) + labels
-            donor = assign_pseudo_replicates(gk, int(pseudo_replicates), seed=seed)
+            arm_pref = np.where(in_cond[0], "a", np.where(in_cond[1], "b", "o")).astype(object)
+            gk = arm_pref + "|" + labels.astype(object)
+            donor = assign_pseudo_replicates(gk, int(pseudo_replicates), seed=seed, arm_prefixes=arm_pref)
             donors = [sorted(set(donor[m])) for m in in_cond]
-        donor_means = np.full((len(donors[0]) + len(donors[1]), n_ct, len(genes)), np.nan)
+            eff_paired = False
+        n_d_tot = len(donors[0]) + len(donors[1])
+        donor_means = np.full((n_d_tot, n_ct, len(genes)), np.nan)
         eff_min = min_cells if donor_key is not None else max(2, min_cells // int(pseudo_replicates))
         for d, (k, name) in enumerate((k, x) for k in range(2) for x in donors[k]):
             for c, idx in enumerate(cells[k]):
                 idx = idx[donor[idx] == name]
                 if len(idx) >= eff_min:
                     donor_means[d, c] = np.asarray(X[idx].mean(axis=0)).ravel()
-        d_lig, d_rec = lr_expression(donor_means, rows, gene_to_idx, cofactors, complex_policy)
         ids = np.concatenate(row_ids)
         code = {c: j for j, c in enumerate(cell_types)}
         src, tgt = lr["source"].map(code).to_numpy(int), lr["target"].map(code).to_numpy(int)
-        values = 0.5 * (d_lig[ids, :, src] + d_rec[ids, :, tgt])
-        lr = _add_donor_stats(lr, values, *donors)
+        if test_metric == "lr_mean":
+            d_lig, d_rec = lr_expression(donor_means, rows, gene_to_idx, cofactors, complex_policy)
+            values = 0.5 * (d_lig[ids, :, src] + d_rec[ids, :, tgt])
+        else:
+            d_pres = ~np.isnan(donor_means[:, :, 0])  # (n_d_tot, n_ct)
+            d_safe = np.nan_to_num(donor_means, nan=0.0)
+            flat_d = d_safe.reshape(-1, len(genes))
+            values = np.full((len(lr), n_d_tot), np.nan, dtype=np.float64)
+            for i_row in np.unique(ids):
+                l_ids, r_ids, l_col, l_row, r_col, r_row = row_refs[int(i_row)]
+                row_obj = rows[int(i_row)]
+                if cofactors:
+                    cf_l_d = cofactor_factor(
+                        flat_d, gene_to_idx, cofactors, row_obj.agonist, row_obj.antagonist
+                    ).reshape(n_d_tot, n_ct)
+                    cf_r_d = cofactor_factor(
+                        flat_d, gene_to_idx, cofactors, row_obj.co_A_receptor, row_obj.co_I_receptor
+                    ).reshape(n_d_tot, n_ct)
+                else:
+                    cf_l_d = cf_r_d = 1.0
+                ls_d = v3b_side_score(d_safe, l_ids, cf_l_d, ref=(l_col, l_row))  # (n_d_tot, n_ct)
+                rs_d = v3b_side_score(d_safe, r_ids, cf_r_d, ref=(r_col, r_row))  # (n_d_tot, n_ct)
+                m_rows = np.flatnonzero(ids == i_row)
+                s_m, t_m = src[m_rows], tgt[m_rows]
+                sc_m = (ls_d[:, s_m] * rs_d[:, t_m]).T  # (len(m_rows), n_d_tot)
+                ok_m = (d_pres[:, s_m] & d_pres[:, t_m]).T
+                values[m_rows] = np.where(ok_m, sc_m, np.nan)
+        lr = _add_donor_stats(lr, values, *donors, paired=eff_paired)
         if pathway is not None:
-            per_pw = lr[pw_keys].join(pd.DataFrame(values)).groupby(pw_keys, observed=True).mean()
+            agg_fn = "sum" if test_metric == "natmi_spec" else "mean"
+            per_pw = (
+                lr[pw_keys]
+                .join(pd.DataFrame(values))
+                .groupby(pw_keys, observed=True)
+                .agg(lambda col: np.nan if col.isna().all() else getattr(col, agg_fn)(skipna=True))
+            )
             per_pw = per_pw.reindex(pd.MultiIndex.from_frame(pathway[pw_keys]))
-            pathway = _add_donor_stats(pathway, per_pw.to_numpy(), *donors)
+            pathway = _add_donor_stats(pathway, per_pw.to_numpy(), *donors, paired=eff_paired)
 
     result = {"lr": lr.sort_values("delta_spec", key=np.abs, ascending=False, ignore_index=True)}
     if pathway is not None:

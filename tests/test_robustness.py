@@ -411,13 +411,13 @@ def test_input_normalization_detection_and_warnings():
     assert ad_raw_x.uns["sctruechat"]["params"]["input_norm"] == "X_auto_normalized"
     np.testing.assert_allclose(lr_c["natmi_spec"], lr_rx["natmi_spec"], atol=1e-12)
 
-    # 3. Scaled/negative adata.X emits UserWarning
+    # 3. Scaled/negative adata.X raises ValueError
     ad_neg = ad.AnnData(
         np.where(raw_counts > 50, 2.0, -1.0).astype(np.float32),
         obs=obs.copy(),
         var=pd.DataFrame(index=genes),
     )
-    with pytest.warns(UserWarning, match="negative values"):
+    with pytest.raises(ValueError, match="Negative expression values"):
         stc.tl.communicate(ad_neg, "ct", resource=res_df, pathway_method=None)
 
     # 4. Subsetted adata.X with larger adata.raw emits UserWarning

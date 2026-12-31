@@ -11,8 +11,9 @@
   `input="counts"` or `input="lognorm"`.
 - If `adata.X` (or the specified `layer` / `adata.raw`) is already
   log-normalized, it is detected and used directly without double-logging.
-- A warning is emitted if the matrix contains negative (scaled/z-scored) values
-  or has fewer genes than `adata.raw` (for example, after subsetting to HVGs).
+- A `ValueError` is raised if the matrix contains negative (scaled/z-scored)
+  values or `NaN`/`Inf` entries; a warning is emitted if `adata.X` has fewer
+  genes than `adata.raw` (for example, after subsetting to HVGs).
 
 ## Why is `expr_prop=0.0` the default?
 

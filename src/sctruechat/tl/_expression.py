@@ -10,9 +10,16 @@ import scipy.sparse as sp
 
 logger = logging.getLogger(__name__)
 
+_AUTO_INT_MAX = 2.0
+_AUTO_INT_ROWSUM = 10.0
+
 
 def _matrix_min_max_is_int(X: sp.spmatrix | np.ndarray) -> tuple[float, float, bool, float]:
-    """Inspect min, max, integrality, and max row sum without densifying sparse matrices."""
+    """Inspect min, max, integrality, and max row sum identically across dense/sparse formats.
+
+    Checks all values in chunks (1M elements) to reject NaN/Inf and guarantee invariance to
+    matrix storage format (dense, CSR, CSC) and cell ordering.
+    """
     if sp.issparse(X):
         vals = X.data
         max_row_sum = float(np.asarray(X.sum(axis=1)).max()) if X.shape[0] > 0 else 0.0
@@ -22,10 +29,30 @@ def _matrix_min_max_is_int(X: sp.spmatrix | np.ndarray) -> tuple[float, float, b
         max_row_sum = float(arr.sum(axis=1).max()) if arr.shape[0] > 0 else 0.0
     if vals.size == 0:
         return 0.0, 0.0, True, 0.0
-    vmin = float(vals.min())
-    vmax = float(vals.max())
-    sample = vals if vals.size <= 50_000 else vals[:50_000]
-    is_int = bool(np.allclose(sample, np.round(sample), atol=1e-6))
+
+    is_int_dtype = np.issubdtype(vals.dtype, np.integer)
+    is_int = True
+    vmin = float("inf")
+    vmax = float("-inf")
+    chunk = 1_000_000
+    for start in range(0, vals.size, chunk):
+        block = vals[start : start + chunk]
+        if not is_int_dtype and not np.isfinite(block).all():
+            raise ValueError(
+                "Expression matrix contains NaN or Inf values. Clean or filter invalid entries first."
+            )
+        b_min = float(block.min())
+        b_max = float(block.max())
+        if b_min < vmin:
+            vmin = b_min
+        if b_max > vmax:
+            vmax = b_max
+        if is_int and not is_int_dtype:
+            if not np.allclose(block, np.rint(block), atol=1e-6, rtol=0.0):
+                is_int = False
+    if sp.issparse(X) and X.nnz < X.shape[0] * X.shape[1]:
+        vmin = min(vmin, 0.0)
+        vmax = max(vmax, 0.0)
     return vmin, vmax, is_int, max_row_sum
 
 
@@ -66,9 +93,9 @@ def resolve_expression_matrix(
 
     Priority when ``layer is None`` and ``use_raw is False``:
     1. ``adata.layers["counts"]`` if present and non-negative integer counts (auto CP10k + log1p).
-    2. ``adata.X``: auto CP10k + log1p if integer counts (``max > 15`` or ``max_row_sum > 50``);
-       warns if non-integer values exceed 15 (e.g., SoupX counts or un-logged CP10k) or if
-       negative/scaled values are present.
+    2. ``adata.X``: auto CP10k + log1p if non-negative integer counts
+       (``max >= 2`` or ``max_row_sum > 10``); raises ``ValueError`` on negative/scaled
+       matrices or ``NaN``/``Inf`` values; warns if non-integer values exceed 15.
     """
     if input not in {"auto", "counts", "lognorm"}:
         raise ValueError(f"Unknown input={input!r}. Choose from 'auto', 'counts', 'lognorm'.")
@@ -122,14 +149,11 @@ def resolve_expression_matrix(
 
     vmin, vmax, is_int, max_row_sum = _matrix_min_max_is_int(X)
     if vmin < -1e-6:
-        warnings.warn(
-            f"Input matrix ({source}) contains negative values (min={vmin:.2f}), which looks like "
-            "scaled/z-scored data. scTrueChat expects raw counts (layers['counts']) or "
-            "non-negative log-normalized expression; pass layer=... or use_raw=True.",
-            UserWarning,
-            stacklevel=3,
+        raise ValueError(
+            f"Negative expression values detected in {source} (min={vmin:.2f}), which looks like "
+            "scaled/z-scored data. scTrueChat requires raw counts (layers['counts']) or "
+            "non-negative log-normalized expression; pass layer=... or use_raw=True."
         )
-        return X, var_names, f"{source}_negative_warned"
 
     if input == "counts":
         return _normalize_log1p_cp10k(X), var_names, f"{source}_counts_normalized"
@@ -145,7 +169,7 @@ def resolve_expression_matrix(
         return X, var_names, f"{source}_log_normalized"
 
     # input == "auto"
-    if is_int and (vmax >= 2.0 or max_row_sum > 10.0):
+    if is_int and (vmax >= _AUTO_INT_MAX or max_row_sum > _AUTO_INT_ROWSUM):
         logger.info(
             "Detected raw integer counts in %s (max=%.0f, max_row_sum=%.0f); "
             "applying CP10k + log1p normalization.",
@@ -285,8 +309,14 @@ def assign_pseudo_replicates(
     group_keys: np.ndarray,
     k: int,
     seed: int = 1337,
+    arm_prefixes: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Randomly partition each group (e.g. condition × cell_type) into ``k`` balanced pseudo-replicates."""
+    """Randomly partition each group (e.g. condition × cell_type) into ``k`` balanced pseudo-replicates.
+
+    When ``arm_prefixes`` is provided (e.g. condition labels), each pseudo-replicate ID is
+    prefixed with its arm label so pseudo-replicates across conditions are strictly disjoint
+    and never enter paired tests.
+    """
     if k < 2:
         raise ValueError(f"pseudo_replicates must be >= 2, got {k}.")
     rng = np.random.default_rng(seed)
@@ -294,8 +324,9 @@ def assign_pseudo_replicates(
     for key in pd.unique(group_keys):
         idx = np.flatnonzero(group_keys == key)
         perm = rng.permutation(idx)
+        pref = f"{arm_prefixes[idx[0]]}_" if arm_prefixes is not None else ""
         for j, sub_idx in enumerate(np.array_split(perm, k)):
-            out[sub_idx] = f"pseudo_{j}"
+            out[sub_idx] = f"{pref}pseudo_{j}"
     return out
 
 

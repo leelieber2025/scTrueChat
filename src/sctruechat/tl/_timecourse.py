@@ -815,8 +815,11 @@ def compare_timecourse(
                 UserWarning,
                 stacklevel=2,
             )
-            gk = t_series.to_numpy() + "|" + g_series.to_numpy() + "|" + labels_all
-            d_labels = assign_pseudo_replicates(gk, int(pseudo_replicates), seed=seed)
+            arm_pref = t_series.to_numpy(dtype=object) + "_" + g_series.to_numpy(dtype=object)
+            gk = arm_pref + "|" + labels_all.astype(object)
+            d_labels = assign_pseudo_replicates(
+                gk, int(pseudo_replicates), seed=seed, arm_prefixes=arm_pref
+            )
             d_valid = valid_gb
             min_c_d = max(2, min_cells // int(pseudo_replicates))
 
