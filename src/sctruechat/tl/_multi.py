@@ -97,12 +97,20 @@ def compare_multi_conditions(
     if not valid_rows:
         raise ValueError("No ligand-receptor pairs from the resource match adata.var_names.")
 
-    # Compute per-condition group stats
+    # Compute per-condition group stats, excluding groups below min_cells before pooling
     labels_all = adata.obs[groupby].astype(str).to_numpy()
     stats = {}
     for c in cond_list:
         m = cond_masks[c]
-        stats[c] = _compute_group_stats(X_all[m], labels_all[m], cell_types)
+        gm, gp, bg_m, bg_s, n_c = _compute_group_stats(X_all[m], labels_all[m], cell_types)
+        below = n_c < min_cells
+        if np.any(below):
+            gm[below] = 0.0
+            gp[below] = 0.0
+            bg_m[below] = 0.0
+            bg_s[below] = 1.0
+            n_c[below] = 0
+        stats[c] = (gm, gp, bg_m, bg_s, n_c)
 
     # Pooled background mean & SD per cell type across all conditions
     n_ct = len(cell_types)

@@ -280,3 +280,55 @@ def test_infer_cascades_preserves_direct_signal_when_no_active_2hop(synthetic_ad
     assert (res["summary"]["direct_score"] > 0).any()
     assert (res["summary"]["indirect_score"] == 0).all()
     assert "cascades" in ctrl.uns["sctruechat"]
+
+
+def test_compare_multi_conditions_below_min_cells_excluded_from_normalization():
+    """Groups below min_cells in one condition must not perturb pooled normalization."""
+    genes = ["L1", "R1", "BG1", "BG2"]
+    # A: S(5), T(5), U(1 < min_cells); B: S(5), T(5), U(5)
+    ct_a = ["S"] * 5 + ["T"] * 5 + ["U"] * 1
+    ct_b = ["S"] * 5 + ["T"] * 5 + ["U"] * 5
+    X1 = np.ones((len(ct_a) + len(ct_b), len(genes)), dtype=np.float32)
+    X2 = X1.copy()
+    X2[10, 0] = 1000.0  # Modify the single U cell in condition A
+    X2[10, 1] = 1000.0
+
+    obs = pd.DataFrame({"ct": ct_a + ct_b, "cond": ["A"] * len(ct_a) + ["B"] * len(ct_b)})
+    res_df = pd.DataFrame({"ligand": ["L1"], "receptor": ["R1"], "pathway_name": ["P1"]})
+
+    out1 = stc.tl.compare_multi_conditions(
+        ad.AnnData(X=sp.csr_matrix(X1), obs=obs.copy(), var=pd.DataFrame(index=genes)),
+        groupby="ct", condition_key="cond", conditions=["A", "B"], resource=res_df, min_cells=5,
+    )["lr"]
+    out2 = stc.tl.compare_multi_conditions(
+        ad.AnnData(X=sp.csr_matrix(X2), obs=obs.copy(), var=pd.DataFrame(index=genes)),
+        groupby="ct", condition_key="cond", conditions=["A", "B"], resource=res_df, min_cells=5,
+    )["lr"]
+
+    st1 = out1[(out1["condition"] == "A") & (out1["source"] == "S") & (out1["target"] == "T")].iloc[0]
+    st2 = out2[(out2["condition"] == "A") & (out2["source"] == "S") & (out2["target"] == "T")].iloc[0]
+    assert np.isclose(st1["natmi_spec"], st2["natmi_spec"], atol=1e-12)
+    assert np.isclose(st1["ortho_score"], st2["ortho_score"], atol=1e-12)
+
+
+def test_infer_cascades_empty_lr_updates_uns(synthetic_adata):
+    """Empty LR input must write empty cascades to adata.uns (both first run and overwrite)."""
+    ctrl = synthetic_adata[synthetic_adata.obs["condition"] == "ctrl"].copy()
+    stc.tl.communicate(ctrl, groupby="cell_type", resource="sctruechat_human")
+    stc.tl.infer_cascades(ctrl, relay_prior="human")
+    assert not ctrl.uns["sctruechat"]["cascades"]["summary"].empty
+
+    # Overwrite lr_res with empty table and re-run
+    ctrl.uns["sctruechat"]["lr_res"] = ctrl.uns["sctruechat"]["lr_res"].iloc[:0]
+    res = stc.tl.infer_cascades(ctrl, relay_prior="human")
+    assert res["paths"].empty and res["summary"].empty
+    assert ctrl.uns["sctruechat"]["cascades"]["summary"].empty
+
+    # First-time call on empty lr_res also stores cascades key
+    ctrl2 = synthetic_adata[synthetic_adata.obs["condition"] == "ctrl"].copy()
+    ctrl2.X = sp.csr_matrix(ctrl2.shape, dtype=np.float32)
+    stc.tl.communicate(ctrl2, groupby="cell_type", resource="sctruechat_human")
+    res2 = stc.tl.infer_cascades(ctrl2, relay_prior="human")
+    assert res2["summary"].empty
+    assert "cascades" in ctrl2.uns["sctruechat"]
+    assert ctrl2.uns["sctruechat"]["cascades"]["summary"].empty

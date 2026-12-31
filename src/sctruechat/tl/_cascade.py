@@ -110,7 +110,10 @@ def infer_cascades(
         ]
     )
     if lr_df.empty:
-        return {"paths": empty_paths, "summary": empty_summary}
+        result = {"paths": empty_paths, "summary": empty_summary}
+        if adata_ref is not None:
+            adata_ref.uns[key]["cascades"] = result
+        return result
 
     # Collapse LR table to (source, target, ligand, pathway_name) using max over cognate receptors
     hop_df = (
