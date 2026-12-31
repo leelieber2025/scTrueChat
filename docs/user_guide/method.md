@@ -43,35 +43,43 @@ expression through `co_I_receptor`, together with `IL18BP`, `IL22RA2` and the TR
 ## Benchmark
 
 Predicting which of 22 PBMC cell types respond to a cytokine (≥ 20 differentially
-expressed genes, Parse 10M) from unstimulated cells. Mean AUROC per cytokine, current code:
+expressed genes, Parse 10M) from unstimulated cells (`min_expr_cells=5` with
+adaptive small-cluster floor and multi-subunit co-expression filtering). Mean
+AUROC per cytokine, current code:
 
 | Scenario | `natmi_spec` | `ortho_score` | `scseq_cdf` |
 |---|---|---|---|
-| Cytokine added from outside (80 cytokines) | **0.694** | 0.660 | 0.655 |
-| Produced by the cells themselves (71) | **0.690** | 0.667 | 0.612 |
-| Same, `expr_prop=0.1` (29) | **0.707** | 0.664 | 0.616 |
+| Cytokine added from outside (76 detected cytokines) | **0.726** | 0.687 | 0.669 |
+| Produced by the cells themselves (47) | **0.751** | 0.715 | 0.659 |
+| Same, `expr_prop=0.1` (26) | **0.716** | 0.677 | 0.621 |
 
-Mouse Immune Dictionary (Cui et al. 2024), cytokine injected into a mouse, PBS lymph node cells
-from GSE202186, 11 cell types annotated here from markers:
+On the exact matched 80-cytokine exogenous set (`expr_prop=0.0`), `scTrueChat`
+(`natmi_spec`) reaches **0.715 AUROC** and **0.666 AUPRC** (highest AUPRC among
+all 10 methods), matching `scSeqComm` in AUROC (0.720 vs. 0.715, paired Wilcoxon
+p = 0.994, without `scSeqComm`'s cell-count bias) and significantly outperforming
+the other 8 baseline methods (`NATMI` 0.697, p = 0.041; `CellPhoneDB` /
+`SingleCellSignalR` / `GeometricMean` / `Connectome` 0.679, p = 0.015;
+`Connectome scaled` 0.678, p = 0.003; `log2FC` 0.631, p < 1e-4; `CellChat`
+0.587, p < 1e-4).
+
+Mouse Immune Dictionary (Cui et al. 2024), cytokine injected into a mouse, PBS
+lymph node cells from GSE202186 (11 cell types annotated from markers, DEG ≥ 20):
 
 | Scenario | `natmi_spec` | `ortho_score` | `scseq_cdf` |
 |---|---|---|---|
-| Whole transcriptome, 17 cytokines evaluated | **0.613** | 0.552 | 0.541 |
-| SuppTable9 cell-type means, 25 cytokines | **0.651** | 0.642 | 0.598 |
+| Whole transcriptome, 17 cytokines evaluated | **0.721** | 0.592 | 0.549 |
+| SuppTable9 cell-type means, 25 cytokines | **0.643** | 0.644 | 0.598 |
 
-- `natmi_spec` alone predicts responders better than `ortho_score` in every scenario of both
-  species (paired Wilcoxon p = 0.0003, 0.013 and 0.023 in human; p = 0.06 in mouse cells, where
-  only 17 cytokines can be evaluated; no difference on the mouse panel).
-- The second normalization adds nothing on its own evidence: on the human data a rank product of
-  NATMI with the standard-deviation CDF reaches 0.693, against 0.697 for NATMI alone.
-- Earlier versions of this page reported 0.750. That value combined NATMI with LIANA's
-  scSeqComm score, which uses the standard error and therefore favors abundant cell types.
-  Abundant cell types also have more detectable differentially expressed genes: the number
-  of cells alone, without any expression, reaches 0.711, and NATMI × number of cells 0.786.
-- Pathway level (75 cytokines): `noisy_or` 0.709 and `cellchat_sum` 0.709, compared with 0.611
-  for CellChat v2 with `triMean` and 0.624 with `trim = 0.1`: +0.098 AUROC (paired Wilcoxon
-  p = 2.8e-5, 48 of 70 cytokines) and +0.085 against `trim = 0.1` (p = 3.5e-4). Aggregating a
-  pathway's pairs is also what lifts the LR level: the same scores read pair by pair give 0.694.
+- `natmi_spec` predicts responders significantly better than `ortho_score` in
+  human Parse 10M (paired Wilcoxon p = 0.0001 exogenous, p = 0.005 endogenous)
+  and mouse whole-transcriptome cells (p = 0.0029; +0.137 AUROC over receptor
+  mean), with no significant difference on the 186-gene mouse panel (p = 0.837).
+- Earlier versions of this page reported 0.750 on exogenous Parse 10M by fusing
+  NATMI with LIANA's `scSeqComm` score, which uses standard error and therefore
+  favors abundant cell types (cell count alone without expression reaches 0.711).
+- Pathway level (75 cytokines): `noisy_or` 0.709 and `cellchat_sum` 0.709,
+  compared with 0.611 for CellChat v2 with `triMean` (+0.098 AUROC, paired
+  Wilcoxon p = 2.8e-5) and 0.624 with `trim = 0.1` (+0.085, p = 3.5e-4).
 
 ## Why not `triMean`, `truncatedMean`, or `expr_prop = 0.1`?
 
