@@ -221,7 +221,7 @@ def spatial_local_scores(
     sending = lig_vec * nbr_rec
     receiving = rec_vec * nbr_lig
 
-    return pd.DataFrame(
+    out = pd.DataFrame(
         {
             "x": coords[:, 0],
             "y": coords[:, 1],
@@ -233,3 +233,6 @@ def spatial_local_scores(
         },
         index=adata.obs_names,
     )
+    if coords.shape[1] >= 3:
+        out.insert(2, "z", coords[:, 2])
+    return out

@@ -157,6 +157,8 @@ def spatial_network(
     adata: ad.AnnData,
     *,
     pathway: str | None = None,
+    sources: str | list[str] | None = None,
+    targets: str | list[str] | None = None,
     score_col: str = "pathway_score",
     top_edges: int | None = 25,
     spatial_key: str = "spatial",
@@ -167,22 +169,55 @@ def spatial_network(
     figsize: tuple[float, float] | None = None,
     ax: plt.Axes | None = None,
 ) -> plt.Axes:
-    """Communication network on the tissue (CellChat ``netVisual_spatial``).
+    """Communication network on 2D or 3D tissue coordinates (CellChat ``netVisual_spatial``).
 
     Each node sits on the cell closest to the median position of its cell type, so it always
     falls on tissue. Edges take the sender's color; autocrine signaling is not drawn but
-    counts towards node size.
+    counts towards node size. Automatically renders a 3D network when
+    ``adata.obsm[spatial_key]`` has 3 columns.
     """
-    coords = _coords(adata, spatial_key)
+    if spatial_key not in adata.obsm:
+        raise KeyError(f"Key {spatial_key!r} not found in adata.obsm.")
+    raw_coords = np.asarray(adata.obsm[spatial_key], dtype=float)
+    is_3d = raw_coords.shape[1] >= 3
     groupby = adata.uns[key]["params"]["groupby"]
     labels = adata.obs[groupby].astype(str)
     colors = _cell_colors(labels, adata, groupby, key, palette)
     df = get_table(adata, "pathway_res", key)
     cells = cell_types(df)
-    df = subset(df, pathways=pathway)
+    df = subset(df, pathways=pathway, sources=sources, targets=targets)
     mat = edge_matrix(df, score_col, cells)
     edges = edge_table(df[df["source"] != df["target"]], score_col, top_edges)
     sizes = 0.6 * _node_sizes(mat.sum(axis=1) + mat.sum(axis=0))
+
+    if is_3d:
+        coords3 = raw_coords[:, :3]
+        pos3 = {}
+        for c in cells:
+            pts = coords3[(labels == c).to_numpy()]
+            pos3[c] = pts[np.linalg.norm(pts - np.median(pts, axis=0), axis=1).argmin()]
+        if ax is None:
+            _, ax = plt.subplots(figsize=figsize or (6.4, 5.8), subplot_kw={"projection": "3d"})
+        s_bg = 10.0 if spot_size is None else float(spot_size)
+        for c in cells:
+            pts = coords3[(labels == c).to_numpy()]
+            ax.scatter(pts[:, 0], pts[:, 1], pts[:, 2], s=s_bg, c=colors[c], alpha=0.22)
+        max_w = float(edges["weight"].max()) or 1.0
+        for row in edges.iloc[::-1].itertuples(index=False):
+            p0, p1 = pos3[row.source], pos3[row.target]
+            w = float(row.weight) / max_w
+            ax.plot(
+                [p0[0], p1[0]], [p0[1], p1[1]], [p0[2], p1[2]],
+                color=colors[row.source], lw=0.8 + 3.0 * w, alpha=0.45 + 0.50 * w,
+            )
+        for c in cells:
+            p = pos3[c]
+            ax.scatter([p[0]], [p[1]], [p[2]], s=float(sizes[c]) ** 2, c=colors[c], ec="white", lw=1.0)
+            ax.text(p[0], p[1], p[2], f"  {c}", fontsize=8, fontweight="bold")
+        ax.set_title(f"{pathway or 'Aggregated'} 3D spatial signaling network")
+        return ax
+
+    coords = raw_coords[:, :2]
     pos = {}
     for c in cells:
         pts = coords[(labels == c).to_numpy()]
@@ -311,6 +346,37 @@ def spatial_signal(
         adata, interaction, spatial_key=spatial_key, resource=resource, layer=layer,
         use_raw=use_raw, radius=radius, include_self=include_self,
     )  # fmt: skip
+    title = interaction.replace("_", " - ", 1).replace("_", "+")
+    values = local[f"{score}_score"].to_numpy()
+    if "z" in local.columns:
+        x, y, z = local["x"].to_numpy(), local["y"].to_numpy(), local["z"].to_numpy()
+        n_panels = 1 if groupby is None else 2
+        fig, axes = plt.subplots(
+            1, n_panels, figsize=figsize or (6.0 * n_panels, 5.2), subplot_kw={"projection": "3d"}
+        )
+        axes = [axes] if n_panels == 1 else list(axes)
+        s_pt = 12.0 if spot_size is None else float(spot_size)
+        if groupby is not None:
+            labels = adata.obs[groupby].astype(str)
+            colors = _cell_colors(labels, adata, groupby, key, palette)
+            for c, col in colors.items():
+                m = (labels == c).to_numpy()
+                axes[0].scatter(x[m], y[m], z[m], s=s_pt, c=col, label=c, alpha=0.85)
+            axes[0].set_title("Cell types")
+            axes[0].legend(loc="center left", bbox_to_anchor=(1.02, 0.5), frameon=False, fontsize=8)
+        bg = values <= 0
+        if np.any(bg):
+            axes[-1].scatter(x[bg], y[bg], z[bg], s=s_pt * 0.7, c=_BACKGROUND, alpha=0.35)
+        fg = ~bg
+        if np.any(fg):
+            sc = axes[-1].scatter(
+                x[fg], y[fg], z[fg], s=s_pt * 1.1, c=values[fg],
+                cmap=cmap or current_style().heat, alpha=0.95,
+            )
+            fig.colorbar(sc, ax=axes[-1], shrink=0.65, label=f"{score.capitalize()} signaling score")
+        axes[-1].set_title(f"{title} (3D)")
+        return fig
+
     coords = _coords(adata, spatial_key)
     fig, axes = _tissue_figure(coords, 1 if groupby is None else 2, figsize)
     if groupby is not None:
@@ -319,9 +385,7 @@ def spatial_signal(
         _draw_groups(axes[0], coords, labels, colors)
         _format_tissue(axes[0], coords, invert_y, "Cell types")
         _group_legend(axes[0], colors)
-    values = local[f"{score}_score"].to_numpy()
     _draw_values(axes[-1], coords, values, cmap, f"{score.capitalize()} signaling score")
-    title = interaction.replace("_", " - ", 1).replace("_", "+")
     _format_tissue(axes[-1], coords, invert_y, title)
     for ax in axes:
         _fit_spots(ax, coords, spot_size)

@@ -136,3 +136,58 @@ def contribution(
     ax.set_xlabel("Relative contribution (%)")
     ax.set_title(f"{pathway}: contribution of each L-R pair")
     return ax
+
+
+@pub_style
+def multi_info_flow(
+    multi_res: dict[str, pd.DataFrame] | pd.DataFrame,
+    *,
+    sources: str | list[str] | None = None,
+    targets: str | list[str] | None = None,
+    top_n: int = 20,
+    stacked: bool = True,
+    palette: dict[str, str] | list[str] | None = None,
+    figsize: tuple[float, float] | None = None,
+) -> plt.Figure:
+    """Multi-condition (>=2) pathway information flow comparison (CellChat ``rankNet`` multi-group)."""
+    from ._style import get_palette
+
+    pw_df = multi_res["pathway"] if isinstance(multi_res, dict) else multi_res
+    df = subset(get_table(pw_df, "pathway", ""), sources=sources, targets=targets)
+    conds = list(dict.fromkeys(df["condition"].astype(str)))
+    piv = (
+        df.groupby(["pathway_name", "condition"], observed=True)["pathway_score"]
+        .sum()
+        .unstack(fill_value=0.0)
+        .reindex(columns=conds, fill_value=0.0)
+    )
+    piv = piv.loc[piv.sum(axis=1).nlargest(top_n).index]
+    piv = piv[piv.sum(axis=1) > 0]
+    piv = piv.loc[piv.sum(axis=1).sort_values(ascending=True).index]
+
+    colors = get_palette(conds, palette)
+    y = np.arange(len(piv))
+    fig, ax = plt.subplots(
+        figsize=figsize or (5.6, max(3.6, 0.22 * len(piv) + 1.2)), layout="constrained"
+    )
+    if stacked:
+        frac = piv.div(piv.sum(axis=1), axis=0)
+        left = np.zeros(len(piv))
+        for c in conds:
+            vals = frac[c].to_numpy(dtype=float)
+            ax.barh(y, vals, 0.72, left=left, color=colors[c], label=c)
+            left += vals
+        ax.set_xlim(0, 1)
+        ax.set_xlabel("Relative information flow")
+    else:
+        h = 0.75 / max(len(conds), 1)
+        for i, c in enumerate(conds):
+            offset = (i - 0.5 * (len(conds) - 1)) * h
+            ax.barh(y + offset, piv[c].to_numpy(dtype=float), h, color=colors[c], label=c)
+        ax.set_xlabel("Information flow")
+
+    ax.set_yticks(y, piv.index)
+    ax.tick_params(axis="y", length=0)
+    ax.set_title("Multi-condition signaling information flow")
+    fig.legend(loc="outside upper center", ncols=min(len(conds), 5), handlelength=1, handleheight=1)
+    return fig

@@ -1,0 +1,224 @@
+from __future__ import annotations
+
+import anndata as ad
+import numpy as np
+import pandas as pd
+from scipy.stats import norm
+
+from ..db import load_cofactors, load_resource
+from ..db._resource import _infer_species
+from ._expression import aggregate_complex as _aggregate_complex
+from ._expression import cofactor_factor as _cofactor_factor
+from ._pathway import aggregate_pathways
+from ._score import _compute_group_stats
+
+
+def compare_multi_conditions(
+    adata: ad.AnnData,
+    groupby: str,
+    condition_key: str,
+    conditions: list[str] | None = None,
+    resource: str | pd.DataFrame = "sctruechat_human",
+    *,
+    layer: str | None = None,
+    use_raw: bool = False,
+    annotation: str | list[str] | None = None,
+    expr_prop: float = 0.0,
+    min_cells: int = 5,
+    complex_policy: str = "min",
+    use_cofactors: bool = True,
+    pathway_method: str = "noisy_or",
+) -> dict[str, pd.DataFrame]:
+    """Compare cell-cell communication across >= 2 conditions (e.g. Healthy / Mild / Severe).
+
+    Scores all conditions against a single shared pooled reference frame (pooled
+    NATMI row-sum denominator and pooled cell-type full-transcriptome SD) so scores
+    are strictly comparable across all conditions on the same scale.
+
+    Returns
+    -------
+    dict[str, pd.DataFrame]
+        - ``"lr"``: long-format LR table with a ``condition`` column.
+        - ``"pathway"``: long-format pathway table with a ``condition`` column.
+        - ``"summary"``: per-condition ``n_interactions`` and ``total_strength``.
+    """
+    if groupby not in adata.obs.columns:
+        raise KeyError(f"Column {groupby!r} not found in adata.obs.")
+    if condition_key not in adata.obs.columns:
+        raise KeyError(f"Column {condition_key!r} not found in adata.obs.")
+
+    cond_series = adata.obs[condition_key].astype(str)
+    cond_list = (
+        [str(c) for c in conditions]
+        if conditions is not None
+        else sorted(cond_series.unique().tolist())
+    )
+    if len(cond_list) < 2:
+        raise ValueError(f"Need at least 2 conditions; found {cond_list}.")
+
+    res_df = load_resource(resource, annotation=annotation)
+    species = _infer_species(resource)
+    cofactors = load_cofactors(species) if (use_cofactors and species is not None) else {}
+
+    if layer is not None:
+        X_all, var_names = adata.layers[layer], adata.var_names
+    elif use_raw and adata.raw is not None:
+        X_all, var_names = adata.raw.X, adata.raw.var_names
+    else:
+        X_all, var_names = adata.X, adata.var_names
+
+    # Determine union of cell types meeting min_cells in at least one condition
+    ct_set: set[str] = set()
+    cond_masks = {}
+    for c in cond_list:
+        m = (cond_series == c).to_numpy()
+        if not np.any(m):
+            raise ValueError(f"Condition {c!r} has 0 cells.")
+        cond_masks[c] = m
+        vc = pd.Series(adata.obs[groupby].astype(str).to_numpy()[m]).value_counts()
+        ct_set.update(vc[vc >= min_cells].index.tolist())
+
+    cell_types = sorted(ct_set)
+    if len(cell_types) < 2:
+        raise ValueError(f"Need at least 2 cell types with >= {min_cells} cells.")
+
+    gene_to_idx = {g: i for i, g in enumerate(var_names)}
+    valid_rows = [
+        row
+        for row in res_df.itertuples(index=False)
+        if all(g in gene_to_idx for g in row.ligand_subunits)
+        and all(g in gene_to_idx for g in row.receptor_subunits)
+    ]
+    if not valid_rows:
+        raise ValueError("No ligand-receptor pairs from the resource match adata.var_names.")
+
+    # Compute per-condition group stats
+    labels_all = adata.obs[groupby].astype(str).to_numpy()
+    stats = {}
+    for c in cond_list:
+        m = cond_masks[c]
+        stats[c] = _compute_group_stats(X_all[m], labels_all[m], cell_types)
+
+    # Pooled background mean & SD per cell type across all conditions
+    n_ct = len(cell_types)
+    n_tot = np.zeros(n_ct, dtype=np.float64)
+    bg_m_pool = np.zeros(n_ct, dtype=np.float64)
+    for c in cond_list:
+        _, _, bg_m, _, n_c = stats[c]
+        n_tot += n_c
+        bg_m_pool += n_c * bg_m
+    n_tot_safe = np.maximum(n_tot, 1.0)
+    bg_m_pool /= n_tot_safe
+
+    bg_var_pool = np.zeros(n_ct, dtype=np.float64)
+    for c in cond_list:
+        _, _, bg_m, bg_s, n_c = stats[c]
+        bg_var_pool += n_c * (bg_s**2 + (bg_m - bg_m_pool) ** 2)
+    bg_s_pool = np.sqrt(np.maximum(bg_var_pool / n_tot_safe, 1e-12))
+
+    ct_arr = np.array(cell_types)
+    src_idx = np.repeat(np.arange(n_ct), n_ct)
+    tgt_idx = np.tile(np.arange(n_ct), n_ct)
+
+    lr_frames = []
+    pw_frames = []
+    summary_rows = []
+
+    # Precompute per-condition complex means for pooled NATMI denominator
+    per_cond_records: dict[str, list[pd.DataFrame]] = {c: [] for c in cond_list}
+    for row in valid_rows:
+        l_ids = [gene_to_idx[g] for g in row.ligand_subunits]
+        r_ids = [gene_to_idx[g] for g in row.receptor_subunits]
+
+        l_means_c, r_means_c = {}, {}
+        for c in cond_list:
+            gm = stats[c][0]
+            lm = _aggregate_complex(gm[:, l_ids].T, complex_policy)
+            rm = _aggregate_complex(gm[:, r_ids].T, complex_policy)
+            if cofactors:
+                lm = lm * _cofactor_factor(gm, gene_to_idx, cofactors, row.agonist, row.antagonist)
+                rm = rm * _cofactor_factor(
+                    gm, gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
+                )
+            l_means_c[c] = lm
+            r_means_c[c] = rm
+
+        l_pool_sum = float(np.mean([l_means_c[c].sum() for c in cond_list]))
+        r_pool_sum = float(np.mean([r_means_c[c].sum() for c in cond_list]))
+
+        for c in cond_list:
+            _, gp, _, _, n_c = stats[c]
+            lm, rm = l_means_c[c], r_means_c[c]
+            lp = gp[:, l_ids].min(axis=1)
+            rp = gp[:, r_ids].min(axis=1)
+
+            ls = (lm / l_pool_sum) if l_pool_sum > 0 else np.zeros(n_ct)
+            rs = (rm / r_pool_sum) if r_pool_sum > 0 else np.zeros(n_ct)
+            lc = np.where((lm > 0) & (n_c > 0), norm.cdf(lm, loc=bg_m_pool, scale=bg_s_pool), 0.0)
+            rc = np.where((rm > 0) & (n_c > 0), norm.cdf(rm, loc=bg_m_pool, scale=bg_s_pool), 0.0)
+
+            mask = (
+                (n_c[src_idx] >= min_cells)
+                & (n_c[tgt_idx] >= min_cells)
+                & (lp[src_idx] >= expr_prop)
+                & (rp[tgt_idx] >= expr_prop)
+            )
+            if expr_prop == 0.0:
+                mask &= (lm[src_idx] > 0) & (rm[tgt_idx] > 0)
+            if not np.any(mask):
+                continue
+
+            s_i = src_idx[mask]
+            t_i = tgt_idx[mask]
+            natmi_spec = ls[s_i] * rs[t_i]
+            scseq_cdf = np.minimum(lc[s_i], rc[t_i])
+            lr_means = 0.5 * (lm[s_i] + rm[t_i])
+            ortho = (
+                pd.Series(natmi_spec).rank(pct=True).to_numpy()
+                * pd.Series(scseq_cdf).rank(pct=True).to_numpy()
+            )
+            per_cond_records[c].append(
+                pd.DataFrame(
+                    {
+                        "condition": c,
+                        "source": ct_arr[s_i],
+                        "target": ct_arr[t_i],
+                        "interaction_name": row.interaction_name,
+                        "pathway_name": row.pathway_name,
+                        "ligand": row.ligand,
+                        "receptor": row.receptor,
+                        "ligand_mean": lm[s_i],
+                        "receptor_mean": rm[t_i],
+                        "lr_means": lr_means,
+                        "natmi_spec": natmi_spec,
+                        "scseq_cdf": scseq_cdf,
+                        "ortho_score": ortho,
+                    }
+                )
+            )
+
+    for c in cond_list:
+        recs = per_cond_records[c]
+        if recs:
+            lr_c = pd.concat(recs, ignore_index=True)
+            pw_c = aggregate_pathways(lr_c, method=pathway_method)
+            pw_c.insert(0, "condition", c)
+            lr_frames.append(lr_c)
+            pw_frames.append(pw_c)
+            summary_rows.append(
+                {
+                    "condition": c,
+                    "n_interactions": int(len(lr_c)),
+                    "total_strength": float(lr_c["ortho_score"].sum()),
+                    "n_pathways": int(pw_c["pathway_name"].nunique()),
+                }
+            )
+        else:
+            summary_rows.append(
+                {"condition": c, "n_interactions": 0, "total_strength": 0.0, "n_pathways": 0}
+            )
+
+    lr_out = pd.concat(lr_frames, ignore_index=True) if lr_frames else pd.DataFrame()
+    pw_out = pd.concat(pw_frames, ignore_index=True) if pw_frames else pd.DataFrame()
+    sum_out = pd.DataFrame(summary_rows)
+    return {"lr": lr_out, "pathway": pw_out, "summary": sum_out}
