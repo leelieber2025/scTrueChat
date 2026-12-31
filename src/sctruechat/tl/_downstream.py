@@ -8,6 +8,7 @@ import pandas as pd
 import scipy.sparse as sp
 from scipy.stats import false_discovery_control, ttest_ind, ttest_rel
 
+from ..db import load_nichenet_prior, load_resource
 from ._expression import resolve_expression_matrix
 
 # Curated mapping from PROGENy (14 pathways) to CellChatDB pathway_name(s)
@@ -94,6 +95,14 @@ def _load_downstream_net(downstream: str | pd.DataFrame, species: str = "human")
         ) from exc
 
     name = str(downstream).lower()
+    if name == "nichenet":
+        net = load_nichenet_prior(species=species)
+        res = load_resource(f"sctruechat_{species}")
+        reg_to_pws: dict[str, set[str]] = {}
+        for row in res.itertuples(index=False):
+            for g in row.ligand_subunits:
+                reg_to_pws.setdefault(g, set()).add(row.pathway_name)
+        return net, {k: tuple(sorted(v)) for k, v in reg_to_pws.items()}
     if name == "progeny":
         net = dc.op.progeny(organism=species, top=500)
         return net[["source", "target", "weight"]].copy(), PROGENY_TO_PATHWAYS
@@ -117,7 +126,8 @@ def _load_downstream_net(downstream: str | pd.DataFrame, species: str = "human")
             net["weight"] = 1.0
         return net[["source", "target", "weight"]].copy(), CYTOSIG_TO_PATHWAYS
     raise ValueError(
-        f"Unknown downstream resource {downstream!r}. Choose 'progeny', 'cytosig', or pass a DataFrame."
+        f"Unknown downstream resource {downstream!r}. "
+        "Choose 'nichenet', 'progeny', 'cytosig', or pass a DataFrame."
     )
 
 
@@ -291,11 +301,20 @@ def compute_differential_downstream(
                 }
             )
     out = pd.DataFrame(expanded)
-    # If multiple regulators map to the same (target, pathway_name), keep the strongest |downstream_score|
-    out = (
-        out.sort_values("downstream_score", key=np.abs, ascending=False)
-        .drop_duplicates(subset=["target", "pathway_name"])
-        .reset_index(drop=True)
-    )
+    is_ligand_level = isinstance(downstream, str) and downstream.lower() == "nichenet"
+    if is_ligand_level:
+        out = (
+            out.sort_values("downstream_score", key=np.abs, ascending=False)
+            .drop_duplicates(subset=["target", "regulator", "pathway_name"])
+            .reset_index(drop=True)
+        )
+    else:
+        # If multiple regulators map to the same (target, pathway_name), keep the strongest |downstream_score|
+        out = (
+            out.sort_values("downstream_score", key=np.abs, ascending=False)
+            .drop_duplicates(subset=["target", "pathway_name"])
+            .reset_index(drop=True)
+        )
     out.attrs["donor_tested"] = bool(tidy_parts)
+    out.attrs["ligand_level"] = is_ligand_level
     return out

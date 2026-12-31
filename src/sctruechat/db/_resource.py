@@ -22,6 +22,11 @@ _RELAY_FILES = {
     "mouse": "relay_prior_mouse.csv",
 }
 
+_NICHENET_FILES = {
+    "human": "nichenet_human.csv.gz",
+    "mouse": "nichenet_mouse.csv.gz",
+}
+
 
 def list_resources() -> list[str]:
     """Return names of built-in ligand-receptor resources."""
@@ -79,6 +84,21 @@ def load_relay_prior(species: str = "human") -> pd.DataFrame:
     data_file = resources.files("sctruechat.db").joinpath("data", _RELAY_FILES[species])
     with data_file.open("r", encoding="utf-8") as fh:
         return pd.read_csv(fh)
+
+
+def load_nichenet_prior(species: str = "human") -> pd.DataFrame:
+    """Load bundled NicheNet ligand-to-target-gene regulatory prior (top-100 targets per ligand).
+
+    Covers 481 human ligands and 614 mouse ligands matched to ``sctruechat_human`` /
+    ``sctruechat_mouse``, formatted as ``source`` (ligand), ``target`` (target gene),
+    and ``weight`` (scaled in ``(0, 1]``) for direct use with ``decoupler`` ULM in
+    :func:`sctruechat.tl.compare_conditions(..., downstream="nichenet")`.
+    """
+    if species not in _NICHENET_FILES:
+        raise ValueError(f"Unknown species {species!r}. Choose from {sorted(_NICHENET_FILES)}.")
+    data_file = resources.files("sctruechat.db").joinpath("data", _NICHENET_FILES[species])
+    with data_file.open("rb") as fh:
+        return pd.read_csv(fh, compression="gzip")
 
 
 def _infer_species(resource: str | pd.DataFrame) -> str | None:

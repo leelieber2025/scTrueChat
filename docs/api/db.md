@@ -10,4 +10,5 @@
    load_resource
    load_cofactors
    load_relay_prior
+   load_nichenet_prior
 ```

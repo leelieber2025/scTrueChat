@@ -82,3 +82,84 @@ def test_compare_conditions_differential_downstream_custom_net():
     assert sr["downstream_score"] > 2.0
     assert sr["downstream_pvalue"] < 0.05
     assert sr["evidence_tier"] == "supported"
+
+
+def test_load_nichenet_prior_human_and_mouse():
+    h = stc.db.load_nichenet_prior("human")
+    m = stc.db.load_nichenet_prior("mouse")
+    assert list(h.columns) == ["source", "target", "weight"]
+    assert list(m.columns) == ["source", "target", "weight"]
+    assert h["source"].nunique() >= 450
+    assert m["source"].nunique() >= 600
+    assert "TNF" in set(h["source"])
+    assert "Tnf" in set(m["source"])
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("decoupler") is None,
+    reason="decoupler not installed",
+)
+def test_compare_conditions_downstream_nichenet():
+    """Bundled NicheNet ligand-target prior works offline and gives ligand-level scoring."""
+    nn = stc.db.load_nichenet_prior("human")
+    tnf_targets = nn.loc[nn["source"] == "TNF", "target"].head(25).tolist()
+    bg_genes = [f"BG_{i}" for i in range(120)]
+    genes = list(dict.fromkeys(["TNF", "TNFRSF1A", *tnf_targets, *bg_genes]))
+    g_idx = {g: i for i, g in enumerate(genes)}
+
+    rng = np.random.default_rng(7)
+    n = 24
+    X_ctrl = rng.exponential(0.2, size=(2 * n, len(genes))).astype(np.float32)
+    X_stim = rng.exponential(0.2, size=(2 * n, len(genes))).astype(np.float32)
+    X_ctrl[:n, g_idx["TNF"]] = 0.4
+    X_stim[:n, g_idx["TNF"]] = 3.2
+    X_ctrl[n:, g_idx["TNFRSF1A"]] = 2.0
+    X_stim[n:, g_idx["TNFRSF1A"]] = 2.4
+    for g in tnf_targets:
+        X_stim[n:, g_idx[g]] += 2.8
+
+    obs = pd.DataFrame(
+        {
+            "ct": (["S"] * n + ["R"] * n) * 2,
+            "cond": ["ctrl"] * (2 * n) + ["stim"] * (2 * n),
+            "donor": [f"D{(i % 4) + 1}" for i in range(4 * n)],
+        }
+    )
+    adata = ad.AnnData(X=sp.csr_matrix(np.vstack([X_ctrl, X_stim])), obs=obs, var=pd.DataFrame(index=genes))
+
+    # With donors -> supported
+    diff = stc.tl.compare_conditions(
+        adata,
+        groupby="ct",
+        condition_key="cond",
+        condition_a="ctrl",
+        condition_b="stim",
+        donor_key="donor",
+        resource="sctruechat_human",
+        downstream="nichenet",
+        downstream_tmin=5,
+        min_cells=3,
+        input="lognorm",
+    )
+    row = diff["lr"].query("source == 'S' and target == 'R' and ligand == 'TNF'").iloc[0]
+    assert row["downstream_score"] > 1.0
+    assert row["downstream_fdr"] < 0.05
+    assert row["evidence_tier"] == "supported"
+
+    # Without donors -> capped at suggestive with warning
+    with pytest.warns(UserWarning, match="suggestive"):
+        diff_nod = stc.tl.compare_conditions(
+            adata,
+            groupby="ct",
+            condition_key="cond",
+            condition_a="ctrl",
+            condition_b="stim",
+            resource="sctruechat_human",
+            downstream="nichenet",
+            downstream_tmin=5,
+            min_cells=3,
+            input="lognorm",
+        )
+    assert "supported" not in set(diff_nod["lr"]["evidence_tier"])
+    assert "suggestive" in set(diff_nod["lr"]["evidence_tier"])
+

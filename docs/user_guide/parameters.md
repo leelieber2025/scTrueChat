@@ -29,7 +29,7 @@
 
 - `donor_key`: optional donor column for pseudobulk tests (`ttest_rel` when $\ge 3$ paired donors, else Welch `ttest_ind`) + BH FDR.
 - `pseudo_replicates`: optional integer (e.g. `3`) for pooled or single-sample cohorts without `donor_key`; randomly partitions each condition × cell type into `pseudo_replicates` balanced splits for within-sample pseudobulk testing (with a warning).
-- `downstream`: optional receiver-side differential pathway activity via `decoupler` (`"progeny"`, `"cytosig"`, or a custom `source`/`target`/`weight` DataFrame). Adds `downstream_score`, `downstream_pvalue`, `downstream_fdr`, and `evidence_tier` (`"supported"` requires donor-level downstream testing; capped at `"suggestive"` without biological replicates).
+- `downstream`: optional receiver-side differential signaling activity via `decoupler` (`"nichenet"` for bundled 481-human / 614-mouse ligand-level NicheNet targets, `"progeny"`, `"cytosig"`, or a custom `source`/`target`/`weight` DataFrame). Adds `downstream_score`, `downstream_pvalue`, `downstream_fdr`, and `evidence_tier` (`"supported"` requires donor-level downstream testing; capped at `"suggestive"` without biological replicates).
 - `downstream_tmin`: minimum target genes per pathway for `decoupler` (default `5`).
 - `expr_prop`: minimum fraction of expressing cells, to be met in at least one condition (default `0.0`).
 - `min_cells`: minimum cells per cell type and condition (default `5`); below it, the cell type counts as absent in that condition and a warning names it.

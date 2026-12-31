@@ -11,7 +11,7 @@ include MANIFEST.in
 include .gitignore
 include .readthedocs.yaml
 
-recursive-include src/sctruechat/db/data *.csv
+recursive-include src/sctruechat/db/data *.csv *.csv.gz
 
 graft tests
 graft docs

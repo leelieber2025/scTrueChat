@@ -447,6 +447,7 @@ def compare_conditions(
         ]
         if not ds_df.empty:
             donor_tested = bool(ds_df.attrs.get("donor_tested", False))
+            ligand_level = bool(ds_df.attrs.get("ligand_level", False))
             if not donor_tested:
                 warnings.warn(
                     "Downstream activity was estimated without donor-level replicates; "
@@ -455,12 +456,31 @@ def compare_conditions(
                     stacklevel=2,
                 )
             pos_tier = "supported" if donor_tested else "suggestive"
+            ds_pw = (
+                ds_df.sort_values("downstream_score", key=np.abs, ascending=False)
+                .drop_duplicates(subset=["target", "pathway_name"])[ds_cols]
+            )
             for tbl_key, delta_col in (("lr", "delta_spec"), ("pathway", "delta_pathway")):
                 if tbl_key not in result:
                     continue
-                tbl = result[tbl_key].merge(
-                    ds_df[ds_cols], on=["target", "pathway_name"], how="left"
-                )
+                if tbl_key == "lr" and ligand_level:
+                    ds_lig = (
+                        ds_df.drop_duplicates(subset=["target", "regulator"])[
+                            ["target", "regulator", "downstream_score", "downstream_pvalue", "downstream_fdr"]
+                        ]
+                        .rename(columns={"regulator": "ligand"})
+                    )
+                    tbl = result[tbl_key].merge(ds_lig, on=["target", "ligand"], how="left")
+                    # Fill unmatched multi-subunit ligands from pathway-level match
+                    miss = tbl["downstream_score"].isna()
+                    if miss.any():
+                        fb = tbl.loc[miss, ["target", "pathway_name"]].merge(
+                            ds_pw, on=["target", "pathway_name"], how="left"
+                        )
+                        for col in ("downstream_score", "downstream_pvalue", "downstream_fdr"):
+                            tbl.loc[miss, col] = fb[col].to_numpy()
+                else:
+                    tbl = result[tbl_key].merge(ds_pw, on=["target", "pathway_name"], how="left")
                 has_ds = tbl["downstream_score"].notna()
                 sig_ds = has_ds & (tbl["downstream_fdr"] < 0.05)
                 same_dir = (tbl[delta_col] * tbl["downstream_score"]) > 0
