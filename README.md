@@ -93,7 +93,7 @@ stc.pl.cascade_sankey(cascades, top_n=15)
 
 ## Status
 
-**0.1.2.** Import as `import sctruechat as stc` and use `stc.db`, `stc.tl`, and
+**0.1.3.** Import as `import sctruechat as stc` and use `stc.db`, `stc.tl`, and
 `stc.pl`. See the
 [API reference](https://sctruechat.readthedocs.io/en/latest/api/index.html).
 

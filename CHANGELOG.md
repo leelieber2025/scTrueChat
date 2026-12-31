@@ -2,31 +2,31 @@
 
 All notable changes to **scTrueChat** are documented in this file.
 
-## [Unreleased]
+## [0.1.3] - 2026-12-31
 
 ### Changed
-- **Sqrt-stabilized soft-complex NATMI specificity (V3b) is now the default `natmi_spec` scorer**
+- **Square-root-stabilized, soft-complex NATMI specificity (V3b) is now the default `natmi_spec` scorer**
   across `communicate`, `compare_conditions`, and `compare_multi_conditions`. Each subunit is
   normalized across cell types via `sqrt(mean)` NATMI specificity, combined across heteromeric
   subunits via a soft geometric mean (`eps = 0.01 / n_ct`, rescuing single-subunit scRNA-seq
-  dropout while keeping all-zero complexes strictly 0), modulated by CellChat v2 cofactors, and
-  row-normalized (with shared pooled references in differential/multi-condition comparisons).
-  Improves human Parse 10M AUROC from 0.6548 to 0.6767 (exogenous, p = 0.023) and 0.6456 to
-  0.6767 (endogenous, p = 0.012), and +0.045–0.049 on 2x cell-count-matched pairs.
+  dropout while keeping all-zero complexes strictly 0), modulated by CellChatDB v2 cofactors, and
+  row-normalized (with shared pooled references in differential and multi-condition comparisons).
+- **Documentation and tutorials** streamlined for Read the Docs and aligned with current defaults.
+
+### Added
+- **Differential receiver downstream signaling (`downstream="progeny"` / `"cytosig"` / custom DataFrame)**
+  in `compare_conditions` via `decoupler` (`sctruechat[downstream]`), adding `downstream_score`,
+  `downstream_pvalue`, `downstream_fdr`, and `evidence_tier`.
+- **Productive intermediate-affinity and trans-signaling receptor dimers** (`IL15_IL2RB_IL2RG`,
+  `IL6_IL6ST`, `IL11_IL6ST`, and mouse orthologs) in `sctruechat_human` and `sctruechat_mouse`.
+- **PyPI Trusted Publishing workflow** (`.github/workflows/publish.yml`) and `MANIFEST.in` for clean source distributions.
 
 ### Fixed
 - **Decoy receptors are no longer scored as productive receptors.** CellChatDB lists `IL1R2`,
-  `IL13RA2`, `ACKR1`/`ACKR2`/`ACKR3`/`ACKR4` and `TNFRSF11B` as receptors of their ligands, so a
-  cell was reported as receiving IL1 because it carried the decoy that blocks IL1. Those 50 human
-  and 41 mouse interactions are removed, and the decoys now act through the existing
-  `co_I_receptor` machinery on the productive interaction instead (plus `IL18BP`, `IL22RA2`,
-  `TNFRSF10C`/`TNFRSF10D`, which CellChatDB does not list at all). Affects 55 human and 54 mouse
-  interactions, mostly chemokines. Effect on the benchmark is small (pathway AUROC 0.7076 to 0.7090): the reason is correctness, not score.
-
-### Added
-- `benchmark/compare_methods.py` (scTrueChat against the 9 established methods on the stored
-  predictions), `benchmark/spatial_validation.py` (ligand proximity x receptor interaction test
-  on Visium, no treated-versus-control contrast) and `benchmark/eval_sctruechat_mouse.py`.
+  `IL13RA2`, `ACKR1`/`ACKR2`/`ACKR3`/`ACKR4`, and `TNFRSF11B` as receptors of their ligands.
+  Those 50 human and 41 mouse interactions are removed, and the decoys now act as inhibitors via
+  `co_I_receptor` on the productive interactions (alongside `IL18BP`, `IL22RA2`, and
+  `TNFRSF10C`/`TNFRSF10D`).
 
 ## [0.1.2] - 2026-12-31
 
