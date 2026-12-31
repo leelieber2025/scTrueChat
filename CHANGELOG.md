@@ -5,8 +5,8 @@ All notable changes to **scTrueChat** are documented in this file.
 ## [0.1.2] - 2026-12-31
 
 ### Changed
-- **Default primary score switched to `natmi_spec`** (and `spatial_score = natmi_spec * spatial_weight` in spatial mode) across `communicate`, `aggregate_pathways`, `compare_conditions`, `infer_cascades`, and plotting helpers, backed by 5/5 cross-species benchmark wins without cell-count confounding or rank-amplification noise. `ortho_score` and `scseq_cdf` remain available as output columns and optional `score_col` values.
-- **`infer_cascades` Mode A** now excludes condition-specific (`a_only` / `b_only`) composition artifacts by default (`include_condition_specific=False`).
+- **Default primary score switched to `natmi_spec`** (and `spatial_score = natmi_spec * spatial_weight` in spatial mode) across `communicate`, `aggregate_pathways`, `compare_conditions`, `compare_multi_conditions`, `infer_cascades`, and plotting helpers, after human Parse 10M benchmarks showed `natmi_spec` outperformed `ortho_score` (p ≤ 0.023) without cell-count confounding or rank-amplification noise. `ortho_score` and `scseq_cdf` remain available as output columns and optional `score_col` values.
+- **`infer_cascades`** now scales `min_hop_score` automatically as `1 / n_cell_types**2` when `None` (default), and Mode A excludes condition-specific (`a_only` / `b_only`) composition edges by default (`include_condition_specific=False`).
 - **`pl.spatial_signal`** now accepts `sample_key` and automatically inherits `sample_key` from `adata.uns[key]["params"]`.
 
 ### Added

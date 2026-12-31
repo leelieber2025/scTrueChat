@@ -9,6 +9,7 @@ from ..db import load_cofactors, load_resource
 from ..db._resource import _infer_species
 from ._expression import aggregate_complex as _aggregate_complex
 from ._expression import cofactor_factor as _cofactor_factor
+from ._expression import round_significant
 from ._pathway import aggregate_pathways
 from ._score import _compute_group_stats
 
@@ -47,6 +48,8 @@ def compare_multi_conditions(
     if condition_key not in adata.obs.columns:
         raise KeyError(f"Column {condition_key!r} not found in adata.obs.")
 
+    if adata.obs[condition_key].isna().any():
+        raise ValueError(f"Column {condition_key!r} in adata.obs contains missing (NaN) values.")
     cond_series = adata.obs[condition_key].astype(str)
     cond_list = (
         [str(c) for c in conditions]
@@ -62,7 +65,9 @@ def compare_multi_conditions(
 
     if layer is not None:
         X_all, var_names = adata.layers[layer], adata.var_names
-    elif use_raw and adata.raw is not None:
+    elif use_raw:
+        if adata.raw is None:
+            raise ValueError("use_raw=True requested, but adata.raw is None.")
         X_all, var_names = adata.raw.X, adata.raw.var_names
     else:
         X_all, var_names = adata.X, adata.var_names
@@ -140,8 +145,8 @@ def compare_multi_conditions(
                 rm = rm * _cofactor_factor(
                     gm, gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
                 )
-            l_means_c[c] = lm
-            r_means_c[c] = rm
+            l_means_c[c] = round_significant(lm)
+            r_means_c[c] = round_significant(rm)
 
         l_pool_sum = float(np.mean([l_means_c[c].sum() for c in cond_list]))
         r_pool_sum = float(np.mean([r_means_c[c].sum() for c in cond_list]))
@@ -200,7 +205,9 @@ def compare_multi_conditions(
     for c in cond_list:
         recs = per_cond_records[c]
         if recs:
-            lr_c = pd.concat(recs, ignore_index=True)
+            lr_c = pd.concat(recs, ignore_index=True).sort_values(
+                "natmi_spec", ascending=False, ignore_index=True
+            )
             pw_c = aggregate_pathways(lr_c, method=pathway_method)
             pw_c.insert(0, "condition", c)
             lr_frames.append(lr_c)
@@ -209,7 +216,7 @@ def compare_multi_conditions(
                 {
                     "condition": c,
                     "n_interactions": int(len(lr_c)),
-                    "total_strength": float(lr_c["ortho_score"].sum()),
+                    "total_strength": float(lr_c["natmi_spec"].sum()),
                     "n_pathways": int(pw_c["pathway_name"].nunique()),
                 }
             )

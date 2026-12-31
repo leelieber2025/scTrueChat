@@ -159,13 +159,17 @@ def test_plotting_sources_targets_subset(synthetic_adata):
         resource="sctruechat_human",
     )
 
-    for obj in [
+    import importlib.util
+
+    figs = [
         stc.pl.compare_interactions(diff["lr"], sources="Mono", targets=["T_cell", "Mono"]),
         stc.pl.info_flow(diff["pathway"], sources="Mono", targets="T_cell"),
         stc.pl.diff_heatmap(diff["pathway"], sources=["Mono", "T_cell"], targets="T_cell"),
         stc.pl.network_heatmap(ctrl, sources="Mono", targets=["T_cell", "Mono"]),
-        stc.pl.chord_plot(ctrl, sources="Mono", targets=["T_cell", "Mono"]),
-    ]:
+    ]
+    if importlib.util.find_spec("pycirclize") is not None:
+        figs.append(stc.pl.chord_plot(ctrl, sources="Mono", targets=["T_cell", "Mono"]))
+    for obj in figs:
         assert isinstance(obj, plt.Figure)
         plt.close(obj)
 
@@ -175,3 +179,47 @@ def test_plotting_sources_targets_subset(synthetic_adata):
     ]:
         assert isinstance(ax, plt.Axes)
         plt.close(ax.figure)
+
+
+def test_adaptive_cascade_threshold_20_cell_types():
+    """Default min_hop_score scales as 1/n_ct^2 so 20-cell-type tissues still yield cascades."""
+    n_ct = 20
+    cts = [f"CT{i:02d}" for i in range(n_ct)]
+    rows = []
+    for s in cts:
+        for t in cts:
+            rows.append({"source": s, "target": t, "ligand": "L1", "pathway_name": "P1", "natmi_spec": 1.0 / (n_ct * n_ct)})
+            rows.append({"source": s, "target": t, "ligand": "L2", "pathway_name": "P2", "natmi_spec": 1.0 / (n_ct * n_ct)})
+    lr_df = pd.DataFrame(rows)
+    prior = pd.DataFrame({"primary_ligand": ["L1"], "relay_ligand": ["L2"], "weight": [0.8]})
+    res = stc.tl.infer_cascades(lr_df, relay_prior=prior)
+    assert not res["paths"].empty
+
+
+def test_use_raw_missing_and_nan_condition_raise(synthetic_adata):
+    import pytest
+
+    with pytest.raises(ValueError, match="adata.raw is None"):
+        stc.tl.communicate(synthetic_adata, groupby="cell_type", use_raw=True)
+
+    ad_nan = synthetic_adata.copy()
+    ad_nan.obs["condition"] = ad_nan.obs["condition"].astype(object)
+    ad_nan.obs.iloc[0, ad_nan.obs.columns.get_loc("condition")] = np.nan
+    with pytest.raises(ValueError, match="missing \\(NaN\\)"):
+        stc.tl.compare_conditions(
+            ad_nan, groupby="cell_type", condition_key="condition", condition_a="ctrl", condition_b="stim"
+        )
+    with pytest.raises(ValueError, match="missing \\(NaN\\)"):
+        stc.tl.compare_multi_conditions(ad_nan, groupby="cell_type", condition_key="condition")
+
+
+def test_compare_multi_conditions_total_strength_tracks_natmi_spec(synthetic_adata):
+    res = stc.tl.compare_multi_conditions(
+        synthetic_adata,
+        groupby="cell_type",
+        condition_key="condition",
+        conditions=["ctrl", "stim"],
+        resource="sctruechat_human",
+    )
+    s = res["summary"].set_index("condition")["total_strength"]
+    assert s["stim"] > s["ctrl"]

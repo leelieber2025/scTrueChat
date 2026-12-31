@@ -20,7 +20,7 @@
 ## `stc.tl.aggregate_pathways`
 
 - `method`: `"noisy_or"` (default), `"cellchat_sum"`, `"sum"`, `"max"`, or `"mean"`.
-- `score_col`: primary LR score column to aggregate (default: `"spatial_ortho_score"` for spatial results, else `"ortho_score"`).
+- `score_col`: primary LR score column to aggregate (default: `"spatial_score"` for spatial results, else `"natmi_spec"`).
 
 ## `stc.tl.compare_conditions`
 

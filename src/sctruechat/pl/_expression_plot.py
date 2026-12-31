@@ -46,7 +46,9 @@ def gene_expression(
 
     if layer is not None:
         X, var_names = adata.layers[layer], adata.var_names
-    elif use_raw and adata.raw is not None:
+    elif use_raw:
+        if adata.raw is None:
+            raise ValueError("use_raw=True requested, but adata.raw is None.")
         X, var_names = adata.raw.X, adata.raw.var_names
     else:
         X, var_names = adata.X, adata.var_names
@@ -82,8 +84,9 @@ def gene_expression(
 
     gene_idx = [var_names.get_loc(g) for g in genes]
     X_sub = X[:, gene_idx]
-    arr = X_sub.toarray() if sp.issparse(X_sub) else np.asarray(X_sub)
-    arr = np.asarray(arr, dtype=np.float64)
+    is_sparse = sp.issparse(X_sub)
+    if is_sparse and not sp.isspmatrix_csr(X_sub):
+        X_sub = X_sub.tocsr()
 
     ct_labels = adata.obs[groupby].astype(str).to_numpy()
     if condition_key is not None:
@@ -98,9 +101,15 @@ def gene_expression(
     mean_mat = np.zeros((len(unique_groups), len(genes)), dtype=np.float64)
     prop_mat = np.zeros((len(unique_groups), len(genes)), dtype=np.float64)
     for i, gname in enumerate(unique_groups):
-        m = grp_arr == gname
-        mean_mat[i] = arr[m].mean(axis=0)
-        prop_mat[i] = (arr[m] > 0).mean(axis=0)
+        idx = np.flatnonzero(grp_arr == gname)
+        sub = X_sub[idx]
+        if is_sparse:
+            mean_mat[i] = np.asarray(sub.mean(axis=0)).ravel()
+            prop_mat[i] = np.asarray((sub > 0).sum(axis=0)).ravel() / float(len(idx))
+        else:
+            arr_g = np.asarray(sub, dtype=np.float64)
+            mean_mat[i] = arr_g.mean(axis=0)
+            prop_mat[i] = (arr_g > 0).mean(axis=0)
 
     n_x, n_y = len(genes), len(unique_groups)
     if figsize is None:

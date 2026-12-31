@@ -177,7 +177,9 @@ def spatial_local_scores(
     if layer is not None:
         X = adata.layers[layer]
         var_names = adata.var_names
-    elif use_raw and adata.raw is not None:
+    elif use_raw:
+        if adata.raw is None:
+            raise ValueError("use_raw=True requested, but adata.raw is None.")
         X = adata.raw.X
         var_names = adata.raw.var_names
     else:

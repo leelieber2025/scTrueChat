@@ -20,7 +20,7 @@ def infer_cascades(
     relay_prior: str | pd.DataFrame | None = "human",
     score_col: str | None = None,
     alpha: float = 0.20,
-    min_hop_score: float = 0.01,
+    min_hop_score: float | None = None,
     lfc_thresh: float = 0.5,
     include_condition_specific: bool = False,
     exclude_autocrine_relay: bool = False,
@@ -60,13 +60,15 @@ def infer_cascades(
         ``weight``.
     score_col
         Score column in ``lr_res`` used for Hop 1 and Hop 2. Defaults to
-        ``"spatial_ortho_score"`` for spatial results and ``"ortho_score"`` otherwise.
+        ``"spatial_score"`` for spatial results and ``"natmi_spec"`` otherwise.
     alpha
         Weight of 2-hop indirect score when computing ``total_score``
-        (default ``0.20``, calibrated by zero-shot Human -> Mouse *in vivo*
-        validation).
+        (default ``0.20``).
     min_hop_score
         Minimum score threshold for Hop 1 and Hop 2 edges to enter 2-hop paths.
+        When ``None`` (default), automatically scales as ``1 / n_cell_types**2``
+        for ``natmi_spec`` / ``spatial_score`` (matching the uniform specificity
+        expectation) or ``0.25`` for ``ortho_score``.
     lfc_thresh
         Minimum ``log2fc_ligand`` for an upregulated relay ligand in Mode A.
     exclude_autocrine_relay
@@ -118,7 +120,12 @@ def infer_cascades(
         .max()
         .rename(columns={score_col: "score"})
     )
-    active = hop_df[hop_df["score"] >= min_hop_score].copy()
+    if min_hop_score is None:
+        n_ct = max(len(set(lr_df["source"]) | set(lr_df["target"])), 1)
+        eff_min_hop = (1.0 / float(n_ct * n_ct)) if score_col in {"natmi_spec", "spatial_score"} else 0.25
+    else:
+        eff_min_hop = float(min_hop_score)
+    active = hop_df[hop_df["score"] >= eff_min_hop].copy()
     if active.empty:
         return {"paths": empty_paths, "summary": empty_summary}
 

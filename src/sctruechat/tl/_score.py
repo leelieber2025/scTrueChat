@@ -203,7 +203,7 @@ def communicate(
         sparse interactions present in only a few cell pairs).
     spatial_key
         Optional key of coordinates in ``adata.obsm``. Weights every cell-type pair by its
-        proximity (``spatial_weight``, ``spatial_ortho_score``).
+        proximity (``spatial_weight``, ``spatial_score``).
     spatial_range
         ``"auto"``, one range, or a (contact, secreted) tuple, in coordinate units.
     sample_key
@@ -245,7 +245,9 @@ def communicate(
     if layer is not None:
         X = adata.layers[layer]
         var_names = adata.var_names
-    elif use_raw and adata.raw is not None:
+    elif use_raw:
+        if adata.raw is None:
+            raise ValueError("use_raw=True requested, but adata.raw is None.")
         X = adata.raw.X
         var_names = adata.raw.var_names
     else:

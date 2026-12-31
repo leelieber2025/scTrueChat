@@ -154,6 +154,8 @@ def compare_conditions(
         raise KeyError(f"Column {groupby!r} not found in adata.obs.")
     if condition_key not in adata.obs.columns:
         raise KeyError(f"Column {condition_key!r} not found in adata.obs.")
+    if adata.obs[condition_key].isna().any():
+        raise ValueError(f"Column {condition_key!r} in adata.obs contains missing (NaN) values.")
     if donor_key is not None and donor_key not in adata.obs.columns:
         raise KeyError(f"Column {donor_key!r} not found in adata.obs.")
     if n_draws < 1:
@@ -161,7 +163,9 @@ def compare_conditions(
 
     if layer is not None:
         X, var_names = adata.layers[layer], adata.var_names
-    elif use_raw and adata.raw is not None:
+    elif use_raw:
+        if adata.raw is None:
+            raise ValueError("use_raw=True requested, but adata.raw is None.")
         X, var_names = adata.raw.X, adata.raw.var_names
     else:
         X, var_names = adata.X, adata.var_names
