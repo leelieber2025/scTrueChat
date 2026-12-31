@@ -10,6 +10,7 @@ from scipy.stats import false_discovery_control, norm
 
 from ..db import load_cofactors, load_resource
 from ..db._resource import _infer_species
+from ._denoise import denoise_lr_means
 from ._expression import (
     aggregate_complex,
     cofactor_factor,
@@ -141,6 +142,7 @@ def communicate(
     min_cells: int = 5,
     complex_policy: str = "min",
     use_cofactors: bool = True,
+    denoise: bool = False,
     bg_mode: str = "auto",
     rank_scope: str = "interaction",
     spatial_key: str | None = None,
@@ -203,6 +205,10 @@ def communicate(
     use_cofactors
         If ``True`` (default), modulates ligand/receptor means with CellChatDB v2
         agonist/antagonist/co-receptor factors when available.
+    denoise
+        If ``True``, applies self-supervised whole-transcriptome Empirical-Bayes
+        shrinkage (EB-Tx) on metacell shards to denoise sparse ligand/receptor
+        ``sqrt(mean)`` profiles before V3b specificity scoring (default ``False``).
     bg_mode
         Column background estimator: ``"auto"`` (uses ``"full"`` when
         ``n_vars >= 500`` else ``"pearson"``), ``"full"``, or ``"pearson"``.
@@ -323,6 +329,20 @@ def communicate(
     if not valid_rows:
         raise ValueError("No ligand-receptor pairs from the resource match adata.var_names.")
 
+    if denoise:
+        lr_gene_idx = sorted(
+            {
+                gene_to_idx[g]
+                for r in valid_rows
+                for g in (*r.ligand_subunits, *r.receptor_subunits)
+            }
+        )
+        spec_means = denoise_lr_means(
+            X, labels, cell_types, gene_means, lr_gene_idx, seed=seed
+        )
+    else:
+        spec_means = gene_means
+
     logger.info(
         "%d cell types, %d of %d interactions measured, %s background",
         len(cell_types), len(valid_rows), len(res_df), effective_bg,
@@ -368,8 +388,8 @@ def communicate(
         r_prop = gene_props[:, r_ids].min(axis=1)
 
         # V3b row specificity: per-subunit sqrt-NATMI -> soft gmean -> cofactor -> row-norm
-        l_spec = v3b_side_score(gene_means, l_ids, l_cf)
-        r_spec = v3b_side_score(gene_means, r_ids, r_cf)
+        l_spec = v3b_side_score(spec_means, l_ids, l_cf)
+        r_spec = v3b_side_score(spec_means, r_ids, r_cf)
 
         # Column transcriptome-wide normal CDF scaled by SD (cell-count invariant)
         l_cdf = np.where(l_mean > 0, norm.cdf(l_mean, loc=ct_bg_mean, scale=ct_bg_std), 0.0)
@@ -497,6 +517,7 @@ def communicate(
                 "expr_prop": expr_prop,
                 "complex_policy": complex_policy,
                 "use_cofactors": use_cofactors,
+                "denoise": denoise,
                 "bg_mode": effective_bg,
                 "rank_scope": rank_scope,
                 "spatial_key": spatial_key,

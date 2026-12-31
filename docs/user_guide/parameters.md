@@ -8,6 +8,7 @@
 - `min_cells`: minimum cells per cell type (default `5`).
 - `complex_policy`: multi-subunit aggregation: `"min"` (default), `"gmean"`, or `"mean"`.
 - `use_cofactors`: whether to apply CellChatDB v2 agonist/antagonist/co-receptor modulation (default `True`).
+- `denoise`: if `True`, applies self-supervised whole-transcriptome Empirical-Bayes shrinkage (EB-Tx) on metacell shards to denoise sparse ligand/receptor profiles before V3b specificity scoring (default `False`).
 - `bg_mode`: column background estimator: `"auto"` (default: full-transcriptome SD-scaled CDF when `n_vars >= 500`, else Pearson standardized residuals), `"full"`, or `"pearson"`.
 - `rank_scope`: scope for `ortho_score` percentile ranks: `"interaction"` (default) or `"global"`.
 - `spatial_key`: optional key in `adata.obsm` (e.g. `"spatial"`) to enable spatial proximity weighting.
