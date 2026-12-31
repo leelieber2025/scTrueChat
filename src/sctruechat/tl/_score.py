@@ -9,6 +9,7 @@ from scipy.stats import false_discovery_control, norm
 from ..db import load_cofactors, load_resource
 from ..db._resource import _infer_species
 from ._pathway import aggregate_pathways, signaling_roles
+from ._spatial import auto_spatial_ranges, spatial_proximity_matrix
 
 
 def _compute_group_stats(
@@ -175,6 +176,9 @@ def communicate(
     use_cofactors: bool = True,
     bg_mode: str = "auto",
     rank_scope: str = "interaction",
+    spatial_key: str | None = None,
+    spatial_range: str | float | tuple[float, float] = "auto",
+    include_self: bool = False,
     n_perms: int = 0,
     seed: int = 1337,
     pathway_method: str | None = "noisy_or",
@@ -286,6 +290,31 @@ def communicate(
     effective_bg = bg_mode
     if bg_mode == "auto":
         effective_bg = "full" if len(var_names) >= 500 else "pearson"
+
+    # Optional spatial proximity weighting (O(N log N) via cKDTree)
+    w_contact: np.ndarray | None = None
+    w_secreted: np.ndarray | None = None
+    if spatial_key is not None:
+        if spatial_key not in adata.obsm:
+            raise KeyError(f"Spatial key {spatial_key!r} not found in adata.obsm.")
+        coords = np.asarray(adata.obsm[spatial_key], dtype=np.float64)
+        if spatial_range == "auto":
+            c_range, s_range = auto_spatial_ranges(coords)
+        elif isinstance(spatial_range, (int, float)):
+            c_range = float(spatial_range)
+            s_range = float(spatial_range)
+        elif isinstance(spatial_range, (tuple, list)) and len(spatial_range) == 2:
+            c_range, s_range = float(spatial_range[0]), float(spatial_range[1])
+        else:
+            raise ValueError(
+                "spatial_range must be 'auto', a positive float, or a (contact, secreted) tuple."
+            )
+        w_contact = spatial_proximity_matrix(
+            coords, labels, cell_types, radius=c_range, include_self=include_self
+        )
+        w_secreted = spatial_proximity_matrix(
+            coords, labels, cell_types, radius=s_range, include_self=include_self
+        )
 
     gene_to_idx = {g: i for i, g in enumerate(var_names)}
     gene_means, gene_props, ct_bg_mean, ct_bg_std, _ = _compute_group_stats(
@@ -400,6 +429,15 @@ def communicate(
         }
         if pearson_score is not None:
             data["pearson_resid"] = pearson_score
+        if w_contact is not None and w_secreted is not None:
+            w_mat = (
+                w_contact
+                if row.annotation in {"Cell-Cell Contact", "ECM-Receptor"}
+                else w_secreted
+            )
+            sw = w_mat[s_i, t_i]
+            data["spatial_weight"] = sw
+            data["spatial_ortho_score"] = ortho_score * sw
 
         records.append(pd.DataFrame(data))
         if n_perms > 0:
@@ -439,6 +477,8 @@ def communicate(
         ]
         if effective_bg == "pearson":
             cols.append("pearson_resid")
+        if spatial_key is not None:
+            cols.extend(["spatial_weight", "spatial_ortho_score"])
         if n_perms > 0:
             cols.extend(["pvalue", "fdr"])
         out = pd.DataFrame(columns=cols)
@@ -450,11 +490,16 @@ def communicate(
                 out["natmi_spec"].rank(pct=True).to_numpy()
                 * out[col_key].rank(pct=True).to_numpy()
             )
+            if spatial_key is not None:
+                out["spatial_ortho_score"] = (
+                    out["ortho_score"].to_numpy() * out["spatial_weight"].to_numpy()
+                )
         if n_perms > 0:
             out["fdr"] = false_discovery_control(
                 np.clip(out["pvalue"].to_numpy(dtype=np.float64), 0.0, 1.0), method="bh"
             )
-        out = out.sort_values("ortho_score", ascending=False).reset_index(drop=True)
+        sort_col = "spatial_ortho_score" if spatial_key is not None else "ortho_score"
+        out = out.sort_values(sort_col, ascending=False).reset_index(drop=True)
 
     if key_added is not None:
         adata.uns.setdefault(key_added, {})
@@ -466,11 +511,13 @@ def communicate(
             "use_cofactors": use_cofactors,
             "bg_mode": effective_bg,
             "rank_scope": rank_scope,
+            "spatial_key": spatial_key,
             "n_perms": n_perms,
             "pathway_method": pathway_method,
         }
         if pathway_method is not None:
-            pw_res = aggregate_pathways(out, method=pathway_method)
+            pw_score_col = "spatial_ortho_score" if spatial_key is not None else "ortho_score"
+            pw_res = aggregate_pathways(out, method=pathway_method, score_col=pw_score_col)
             adata.uns[key_added]["pathway_res"] = pw_res
             adata.uns[key_added]["signaling_roles"] = signaling_roles(pw_res)
 

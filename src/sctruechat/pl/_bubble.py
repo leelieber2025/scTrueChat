@@ -1,271 +1,225 @@
 from __future__ import annotations
 
 import anndata as ad
-import matplotlib.gridspec as gridspec
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from matplotlib.colors import PowerNorm
 from matplotlib.lines import Line2D
 from matplotlib.patches import Rectangle
 
-from ._style import get_cell_palette
+from ._data import cell_types, get_table, subset
+from ._style import COND_COLORS, INK, MUTED, get_palette, pub_style, text_width
+
+_CELL = 0.23  # inches per dot
 
 
+def _runs(values: list[str]) -> list[tuple[str, int, int]]:
+    """Consecutive equal values as ``(value, start, stop)``."""
+    cuts = [0, *(i for i in range(1, len(values)) if values[i] != values[i - 1]), len(values)]
+    return [(values[a], a, b) for a, b in zip(cuts[:-1], cuts[1:])]
+
+
+def _dot_size(cdf: np.ndarray) -> np.ndarray:
+    return 6 + 114 * np.clip(cdf, 0, 1) ** 2
+
+
+def _bubble(
+    df: pd.DataFrame,
+    rank: pd.Series,
+    columns: pd.DataFrame,
+    *,
+    colors: dict[str, str],
+    cmap: str,
+    title: str | None,
+    figsize: tuple[float, float] | None,
+) -> plt.Figure:
+    """Draw ``natmi_spec`` (color) and ``scseq_cdf`` (size) dots.
+
+    ``rank`` orders interactions; ``columns`` holds ``source, target`` and optionally
+    ``condition`` (0 / 1) with a ``label`` per x position.
+    """
+    rows = df[["interaction_name", "pathway_name"]].drop_duplicates()
+    rows["rank"] = rows["interaction_name"].map(rank)
+    rows["pw_rank"] = rows.groupby("pathway_name", observed=True)["rank"].transform("max")
+    rows = rows.sort_values(["pw_rank", "pathway_name", "rank"], ascending=[False, True, False])
+    names = rows["interaction_name"].tolist()
+    n_x, n_y = len(columns), len(names)
+    on = [c for c in ("source", "target", "condition") if c in columns]
+    df = df.merge(columns.assign(x=range(n_x)), on=on)
+    y = df["interaction_name"].map({n: i for i, n in enumerate(names)})
+
+    labels = [n.replace("_", " - ", 1).replace("_", "+") for n in names]
+    source_runs = _runs(columns["source"].tolist())
+    left, bottom = text_width(labels) + 0.15, text_width(columns["label"]) + 0.15
+    if figsize is None:
+        pad_top = 0.75 + text_width(columns["source"]) * 0.75
+        figsize = (
+            left + _CELL * n_x + text_width(rows["pathway_name"]) + 1.6,
+            bottom + max(_CELL * n_y, 2.4) + pad_top,
+        )
+    fw, fh = figsize
+    pad_right = text_width(rows["pathway_name"]) + 1.6
+    pad_top = 0.75 + text_width(columns["source"]) * 0.75
+    w, h = fw - left - pad_right, fh - bottom - pad_top
+    if w <= 0 or h <= 0:
+        raise ValueError(f"figsize={figsize} is too small for the labels.")
+    fig = plt.figure(figsize=figsize)
+    ax = fig.add_axes((left / fw, bottom / fh, w / fw, h / fh))
+
+    ax.set_xlim(-0.5, n_x - 0.5)
+    ax.set_ylim(n_y - 0.5, -0.5)
+    ax.vlines(np.arange(0.5, n_x - 1), -0.5, n_y - 0.5, color="#EBEBEB", lw=0.4, zorder=0)
+    ax.hlines(np.arange(0.5, n_y - 1), -0.5, n_x - 0.5, color="#EBEBEB", lw=0.4, zorder=0)
+    sig = df["pvalue"].to_numpy() < 0.05 if "pvalue" in df else np.zeros(len(df), dtype=bool)
+    vmax = max(float(np.percentile(df["natmi_spec"], 98)), 1e-4)
+    sc = ax.scatter(
+        df["x"],
+        y,
+        s=_dot_size(df["scseq_cdf"].to_numpy()),
+        c=df["natmi_spec"],
+        cmap=cmap,
+        norm=PowerNorm(0.5, 0, vmax, clip=True),  # specificity is right-skewed
+        edgecolors=np.where(sig, "black", "#9E9E9E"),
+        linewidths=np.where(sig, 1.0, 0.25),
+        zorder=3,
+    )
+    ax.set_xticks(range(n_x), columns["label"], rotation=90)
+    ax.set_yticks(range(n_y), labels)
+    ax.tick_params(length=0)
+    if "condition" in columns:
+        for tick, cond in zip(ax.get_xticklabels(), columns["condition"]):
+            tick.set_color(COND_COLORS[cond])
+        for _, _, stop in _runs((columns["source"] + "|" + columns["target"]).tolist())[:-1]:
+            ax.axvline(stop - 0.5, color="#BDBDBD", lw=0.5, ls="--", zorder=1)
+    for spine in ax.spines.values():
+        spine.set(visible=True, color=MUTED)
+
+    # Sender strip on top, pathway strip on the right
+    dx, dy = n_x / w, n_y / h  # data units per inch
+    tilt = any(text_width([s]) > (b - a) / dx for s, a, b in source_runs)
+    for name, a, b in source_runs:
+        ax.add_patch(
+            Rectangle(
+                (a - 0.45, -0.5 - 0.13 * dy), b - a - 0.1, 0.08 * dy, fc=colors[name], clip_on=False
+            )
+        )
+        ax.text(
+            (a + b - 1) / 2, -0.5 - 0.18 * dy, name, va="bottom",
+            ha="left" if tilt else "center", rotation=45 if tilt else 0, rotation_mode="anchor",
+        )  # fmt: skip
+        if b < n_x:
+            ax.axvline(b - 0.5, color=MUTED, lw=0.7, zorder=2)
+    for name, a, b in _runs(rows["pathway_name"].tolist()):
+        x0 = n_x - 0.5 + 0.06 * dx
+        ax.plot([x0, x0], [a - 0.35, b - 0.65], color=INK, lw=1.2, clip_on=False)
+        ax.text(x0 + 0.06 * dx, (a + b - 1) / 2, name, va="center")
+        if b < n_y:
+            ax.axhline(b - 0.5, color=MUTED, lw=0.7, zorder=2)
+
+    x_leg = fw - 1.35
+    cax = fig.add_axes((x_leg / fw, (bottom + h - 1.0) / fh, 0.09 / fw, 0.85 / fh))
+    cbar = fig.colorbar(sc, cax=cax, ticks=[0, vmax / 4, vmax])
+    cbar.ax.set_yticklabels([f"{v:.2g}" for v in (0, vmax / 4, vmax)])
+    cbar.ax.tick_params(labelsize=7, length=2)
+    cbar.ax.minorticks_off()
+    cbar.outline.set_visible(False)
+    cbar.ax.set_title("Specificity", fontsize=8, loc="left")
+    handles = [
+        Line2D([], [], ls="", marker="o", color=MUTED, mew=0, ms=np.sqrt(_dot_size(v)), label=v)
+        for v in (0.25, 0.5, 0.75, 1.0)
+    ]
+    if sig.any():
+        handles.append(
+            Line2D([], [], ls="", marker="o", mfc="white", mec="black", ms=8, label="p < 0.05")
+        )
+    fig.legend(
+        handles=handles, title="Strength", alignment="left", loc="upper left",
+        bbox_to_anchor=((x_leg - 0.1) / fw, (bottom + h - 1.1) / fh), borderpad=0,
+    )  # fmt: skip
+    if title:
+        fig.text((left + w / 2) / fw, 1 - 0.12 / fh, title, ha="center", va="top", fontsize=10)
+    return fig
+
+
+@pub_style
 def dotplot(
     data: pd.DataFrame | ad.AnnData,
     *,
     sources: list[str] | None = None,
     targets: list[str] | None = None,
-    pathways: list[str] | None = None,
+    pathways: str | list[str] | None = None,
     top_n: int = 20,
-    cmap: str = "YlOrRd",
+    cmap: str = "Spectral_r",
     palette: dict[str, str] | list[str] | None = None,
     key: str = "sctruechat",
     figsize: tuple[float, float] | None = None,
-    title: str = "scTrueChat: Specificity (color) × Strength (size)",
+    title: str | None = None,
 ) -> plt.Figure:
-    """Publication-grade CellChat ``netVisual_bubble``-style dual-encoded dotplot.
+    """Ligand-receptor bubble plot (CellChat ``netVisual_bubble``).
 
-    Encodes both orthogonal axes simultaneously with pathway and sender-group
-    annotation strips:
-    - **Color**: ``natmi_spec`` (row specificity — *which cell types carry it*)
-    - **Dot size**: ``scseq_cdf`` (within-cell-type strength — *how strongly expressed*)
-    - **Left strip**: signaling pathway grouping blocks
-    - **Top strip**: source (sender) cell-type color bar with subtle dividers
-    - **Dark ring**: marks statistically significant pairs (``pvalue < 0.05``) if present.
+    Color is ``natmi_spec`` (which cell types carry the signal, square-root scale) and dot
+    size is ``scseq_cdf`` (within-cell-type strength). Columns are receivers grouped by
+    sender; rows are grouped by pathway. Black rings mark ``pvalue < 0.05`` if available.
     """
-    df = data.uns[key]["lr_res"].copy() if isinstance(data, ad.AnnData) else data.copy()
-    if sources is not None:
-        df = df[df["source"].isin(sources)]
-    if targets is not None:
-        df = df[df["target"].isin(targets)]
-    if pathways is not None:
-        df = df[df["pathway_name"].isin(pathways)]
+    df = get_table(data, "lr_res", key)
+    colors = get_palette(cell_types(df), palette)
+    df = subset(df, pathways=pathways, sources=sources, targets=targets)
+    rank = df.groupby("interaction_name", observed=True)["ortho_score"].max().nlargest(top_n)
+    df = df[df["interaction_name"].isin(rank.index)]
+    columns = df[["source", "target"]].drop_duplicates().sort_values(["source", "target"])
+    columns["label"] = columns["target"]
+    return _bubble(df, rank, columns, colors=colors, cmap=cmap, title=title, figsize=figsize)
 
-    if df.empty:
-        raise ValueError("No interactions left after filtering.")
 
-    top_inters = (
-        df.groupby("interaction_name", observed=True)["ortho_score"]
-        .max()
-        .nlargest(top_n)
-        .index.tolist()
-    )
-    df = df[df["interaction_name"].isin(top_inters)].copy()
+@pub_style
+def diff_dotplot(
+    lr_diff: pd.DataFrame,
+    *,
+    sources: list[str] | None = None,
+    targets: list[str] | None = None,
+    pathways: str | list[str] | None = None,
+    direction: str = "both",
+    top_n: int = 20,
+    condition_a_label: str = "A",
+    condition_b_label: str = "B",
+    cmap: str = "Spectral_r",
+    palette: dict[str, str] | list[str] | None = None,
+    figsize: tuple[float, float] | None = None,
+    title: str | None = None,
+) -> plt.Figure:
+    """Side-by-side bubble plot of two conditions (CellChat ``netVisual_bubble(comparison=)``).
 
-    # Order interactions grouped by pathway (strongest pathways on top)
-    inter_meta = (
-        df.groupby(["interaction_name", "pathway_name"], observed=True)["ortho_score"]
-        .max()
-        .reset_index()
-    )
-    pw_order = (
-        inter_meta.groupby("pathway_name", observed=True)["ortho_score"]
-        .max()
-        .sort_values(ascending=False)
-        .index.tolist()
-    )
-    inter_meta["pw_rank"] = inter_meta["pathway_name"].map({p: i for i, p in enumerate(pw_order)})
-    inter_meta = inter_meta.sort_values(["pw_rank", "ortho_score"], ascending=[True, False])
-    inters = list(reversed(inter_meta["interaction_name"].tolist()))
-    inter_to_pw = dict(zip(inter_meta["interaction_name"], inter_meta["pathway_name"]))
+    Takes the ``"lr"`` table of :func:`sctruechat.tl.compare_conditions` and shows the
+    interactions with the largest ``delta_ortho``. ``direction`` is ``"both"``, ``"up"``
+    (higher in B) or ``"down"``. Black rings mark a B vs. A donor-level ``pvalue < 0.05``.
+    """
+    signs = {"both": 0, "up": 1, "down": -1}
+    if direction not in signs:
+        raise ValueError(f"Unknown direction {direction!r}. Choose from {sorted(signs)}.")
+    df = get_table(lr_diff, "lr_diff", "")
+    colors = get_palette(cell_types(df), palette)
+    df = subset(df, pathways=pathways, sources=sources, targets=targets)
+    change = df["delta_ortho"] * signs[direction] if signs[direction] else df["delta_ortho"].abs()
+    rank = change[change > 0].groupby(df["interaction_name"], observed=True).max().nlargest(top_n)
+    if rank.empty:
+        raise ValueError(f"No interactions changed in direction={direction!r}.")
+    df = df[df["interaction_name"].isin(rank.index)]
 
-    # Order pairs grouped by source then target
-    df["pair"] = df["source"].astype(str) + " → " + df["target"].astype(str)
-    pair_meta = df[["pair", "source", "target"]].drop_duplicates().sort_values(["source", "target"])
-    pairs = pair_meta["pair"].tolist()
-    pair_sources = pair_meta["source"].tolist()
-
-    x_map = {p: i for i, p in enumerate(pairs)}
-    y_map = {it: i for i, it in enumerate(inters)}
-
-    n_x, n_y = len(pairs), len(inters)
-    if figsize is None:
-        figsize = (max(7.2, 0.44 * n_x + 3.6), max(4.8, 0.34 * n_y + 2.2))
-
-    fig = plt.figure(figsize=figsize, dpi=150)
-    gs = gridspec.GridSpec(
-        2,
-        4,
-        width_ratios=[max(4.2, 0.36 * n_x), 0.14, 0.95, 1.35],
-        height_ratios=[0.28, max(3.5, 0.28 * n_y)],
-        wspace=0.05,
-        hspace=0.04,
-    )
-    ax_top = fig.add_subplot(gs[0, 0])
-    ax_main = fig.add_subplot(gs[1, 0])
-    ax_pw = fig.add_subplot(gs[1, 1])
-    ax_pw_txt = fig.add_subplot(gs[1, 2])
-    ax_leg = fig.add_subplot(gs[1, 3])
-    ax_pw_txt.axis("off")
-    ax_leg.axis("off")
-
-    # Subtle grid and source-group dividers on main axes
-    ax_main.set_xlim(-0.6, n_x - 0.4)
-    ax_main.set_ylim(-0.6, n_y - 0.4)
-    ax_main.grid(True, linestyle=":", linewidth=0.5, color="#E5E7EB", zorder=0)
-    ax_main.set_axisbelow(True)
-
-    # Vertical dividers between source groups
-    for i in range(1, n_x):
-        if pair_sources[i] != pair_sources[i - 1]:
-            ax_main.axvline(i - 0.5, color="#CBD5E1", linewidth=0.8, zorder=1)
-
-    # Horizontal dividers between pathway groups
-    for j in range(1, n_y):
-        if inter_to_pw[inters[j]] != inter_to_pw[inters[j - 1]]:
-            ax_main.axhline(j - 0.5, color="#CBD5E1", linewidth=0.7, zorder=1)
-
-    # Scatter bubbles
-    spec_vals = df["natmi_spec"].to_numpy(dtype=float)
-    cdf_vals = df["scseq_cdf"].to_numpy(dtype=float)
-    vmax = max(float(np.percentile(spec_vals, 98)), 1e-4)
-    sizes = (np.clip(cdf_vals, 0.05, 1.0) ** 1.15) * 210.0
-
-    has_pval = "pvalue" in df.columns
-    if has_pval:
-        sig = df["pvalue"].to_numpy(dtype=float) < 0.05
-        edgecolors = np.where(sig, "#111827", "#6B7280")
-        lw = np.where(sig, 1.2, 0.35)
-    else:
-        edgecolors = "#374151"
-        lw = 0.45
-
-    sc = ax_main.scatter(
-        df["pair"].map(x_map),
-        df["interaction_name"].map(y_map),
-        s=sizes,
-        c=spec_vals,
-        cmap=cmap,
-        vmin=0.0,
-        vmax=vmax,
-        edgecolors=edgecolors,
-        linewidths=lw,
-        zorder=3,
-    )
-
-    ax_main.set_xticks(range(n_x))
-    ax_main.set_xticklabels(pairs, rotation=45, ha="right", fontsize=8, color="#1F2937")
-    ax_main.set_yticks(range(n_y))
-    ax_main.set_yticklabels(inters, fontsize=8.2, color="#1F2937")
-    ax_main.tick_params(axis="y", length=0, pad=4)
-    for sp_name in ("top", "right", "bottom", "left"):
-        ax_main.spines[sp_name].set_color("#D1D5DB")
-        ax_main.spines[sp_name].set_linewidth(0.7)
-
-    # Top source cell-type color strip
-    unique_sources = list(dict.fromkeys(pair_sources))
-    src_pal = get_cell_palette(unique_sources, palette)
-    ax_top.set_xlim(-0.6, n_x - 0.4)
-    ax_top.set_ylim(0, 1)
-    ax_top.axis("off")
-    run_start = 0
-    for i in range(1, n_x + 1):
-        if i == n_x or pair_sources[i] != pair_sources[run_start]:
-            src_name = pair_sources[run_start]
-            rect = Rectangle(
-                (run_start - 0.46, 0.08),
-                (i - run_start) - 0.08,
-                0.84,
-                facecolor=src_pal[src_name],
-                edgecolor="none",
-                alpha=0.9,
+    keep = ["source", "target", "interaction_name", "pathway_name"]
+    keep += [c for c in ("pvalue",) if c in df]
+    long = pd.concat(
+        [
+            df[keep].assign(
+                condition=i, natmi_spec=df[f"natmi_spec_{s}"], scseq_cdf=df[f"scseq_cdf_{s}"]
             )
-            ax_top.add_patch(rect)
-            if (i - run_start) >= 2:
-                ax_top.text(
-                    0.5 * (run_start + i - 1),
-                    0.5,
-                    src_name,
-                    ha="center",
-                    va="center",
-                    fontsize=7.2,
-                    fontweight="bold",
-                    color="white",
-                    clip_on=True,
-                )
-            run_start = i
-    ax_top.set_title(title, fontsize=10.5, fontweight="bold", color="#111827", pad=8)
-
-    # Right pathway color strip + non-overlapping pathway labels
-    pw_pal = get_cell_palette(pw_order)
-    ax_pw.set_xlim(0, 1)
-    ax_pw.set_ylim(-0.6, n_y - 0.4)
-    ax_pw.axis("off")
-    ax_pw_txt.set_xlim(0, 1)
-    ax_pw_txt.set_ylim(-0.6, n_y - 0.4)
-    run_start = 0
-    for j in range(1, n_y + 1):
-        if j == n_y or inter_to_pw[inters[j]] != inter_to_pw[inters[run_start]]:
-            pw_name = inter_to_pw[inters[run_start]]
-            rect = Rectangle(
-                (0.15, run_start - 0.42),
-                0.70,
-                (j - run_start) - 0.16,
-                facecolor=pw_pal[pw_name],
-                edgecolor="none",
-                alpha=0.92,
-            )
-            ax_pw.add_patch(rect)
-            ax_pw_txt.text(
-                0.04,
-                0.5 * (run_start + j - 1),
-                pw_name,
-                ha="left",
-                va="center",
-                fontsize=7.6,
-                fontweight="bold",
-                color="#374151",
-            )
-            run_start = j
-
-    # External colorbar + size legend in right panel
-    cax = ax_leg.inset_axes([0.12, 0.56, 0.14, 0.36])
-    cbar = fig.colorbar(sc, cax=cax)
-    cbar.set_label("NATMI specificity", fontsize=8, color="#1F2937")
-    cbar.ax.tick_params(labelsize=7.5)
-    cbar.outline.set_linewidth(0.6)
-
-    size_levels = [0.25, 0.50, 0.75, 1.00]
-    handles = [
-        Line2D(
-            [0],
-            [0],
-            marker="o",
-            color="none",
-            markerfacecolor="#6B7280",
-            markeredgecolor="#1F2937",
-            markeredgewidth=0.5,
-            markersize=np.sqrt((lv**1.15) * 210.0),
-            label=f"{lv:.2f}",
-        )
-        for lv in size_levels
-    ]
-    if has_pval:
-        handles.append(
-            Line2D(
-                [0],
-                [0],
-                marker="o",
-                color="none",
-                markerfacecolor="white",
-                markeredgecolor="#111827",
-                markeredgewidth=1.4,
-                markersize=7,
-                label="p < 0.05",
-            )
-        )
-    ax_leg.legend(
-        handles=handles,
-        title="Strength\n(scSeqComm CDF)",
-        title_fontsize=8,
-        fontsize=7.5,
-        loc="lower left",
-        bbox_to_anchor=(0.02, 0.05),
-        frameon=False,
-        labelspacing=0.9,
-        handletextpad=0.8,
+            for i, s in enumerate("ab")
+        ]
     )
-
-    fig.subplots_adjust(left=0.14, right=0.96, top=0.92, bottom=0.18)
-    return fig
+    long = long[long["scseq_cdf"] > 0]
+    pairs = df[["source", "target"]].drop_duplicates()
+    columns = pairs.merge(pd.DataFrame({"condition": [0, 1]}), how="cross")
+    columns = columns.sort_values(["source", "target", "condition"])
+    names = columns["condition"].map({0: condition_a_label, 1: condition_b_label})
+    columns["label"] = columns["target"] + " (" + names + ")"
+    return _bubble(long, rank, columns, colors=colors, cmap=cmap, title=title, figsize=figsize)

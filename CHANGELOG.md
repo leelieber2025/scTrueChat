@@ -2,6 +2,16 @@
 
 All notable changes to **scTrueChat** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- CellChat plot types in `sctruechat.pl`: `hierarchy_plot`, `chord_gene_plot`, `network_heatmap`, `contribution`, `signaling_roles_network`, `signaling_roles_scatter`, `compare_interactions`, `diff_circle_plot`, `diff_dotplot`, `signaling_changes_scatter`.
+- `adjustText` dependency for non-overlapping scatter labels.
+
+### Changed
+- All plots redrawn in CellChat's visual style, with cell-type colors that stay the same across plots and pathway subsets.
+- `info_flow` always returns a `Figure` and no longer takes `ax`.
+
 ## [0.0.1] - 2026-12-31
 
 ### Added

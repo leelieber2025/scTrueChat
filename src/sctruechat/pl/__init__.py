@@ -1,15 +1,35 @@
-from ._bubble import dotplot
+from ._bars import compare_interactions, contribution, info_flow
+from ._bubble import diff_dotplot, dotplot
 from ._cascade_plot import cascade_sankey
-from ._diff_plot import diff_heatmap, info_flow, rewiring_scatter, signaling_roles_heatmap
-from ._network import chord_plot, circle_plot
+from ._chord import chord_gene_plot, chord_plot
+from ._heatmap import (
+    diff_heatmap,
+    network_heatmap,
+    signaling_roles_heatmap,
+    signaling_roles_network,
+)
+from ._network import circle_plot, diff_circle_plot, hierarchy_plot
+from ._scatter import rewiring_scatter, signaling_changes_scatter, signaling_roles_scatter
+from ._spatial_plot import spatial_signal
 
 __all__ = [
-    "dotplot",
-    "info_flow",
-    "diff_heatmap",
-    "signaling_roles_heatmap",
-    "rewiring_scatter",
-    "circle_plot",
-    "chord_plot",
     "cascade_sankey",
+    "chord_gene_plot",
+    "chord_plot",
+    "circle_plot",
+    "compare_interactions",
+    "contribution",
+    "diff_circle_plot",
+    "diff_dotplot",
+    "diff_heatmap",
+    "dotplot",
+    "hierarchy_plot",
+    "info_flow",
+    "network_heatmap",
+    "rewiring_scatter",
+    "signaling_changes_scatter",
+    "signaling_roles_heatmap",
+    "signaling_roles_network",
+    "signaling_roles_scatter",
+    "spatial_signal",
 ]

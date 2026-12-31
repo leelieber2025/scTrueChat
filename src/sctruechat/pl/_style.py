@@ -1,57 +1,91 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
+from functools import wraps
+
 import matplotlib.pyplot as plt
+from matplotlib import font_manager
+from matplotlib.colors import LinearSegmentedColormap, to_hex
 
-# Nature Publishing Group (NPG) + Paul Tol muted high-contrast palette (20 colors)
-NPG_PALETTE: list[str] = [
-    "#E64B35",  # vermilion
-    "#4DBBD5",  # sky cyan
-    "#00A087",  # teal
-    "#3C5488",  # deep navy
-    "#F39B7F",  # salmon
-    "#8491B4",  # slate blue
-    "#91D1C2",  # mint
-    "#DC0000",  # crimson
-    "#7E6148",  # umber
-    "#B09C85",  # sand
-    "#E69F00",  # amber
-    "#56B4E9",  # light blue
-    "#009E73",  # emerald
-    "#CC79A7",  # orchid
-    "#6A3D9A",  # purple
-    "#CAB2D6",  # lavender
-    "#B15928",  # sienna
-    "#1F78B4",  # steel blue
-    "#33A02C",  # forest green
-    "#FB9A99",  # rose
+# CellChat ``scPalette``
+CELL_PALETTE: list[str] = [
+    "#E41A1C", "#377EB8", "#4DAF4A", "#984EA3", "#F29403", "#F781BF", "#BC9DCC",
+    "#A65628", "#54B0E4", "#222F75", "#1B9E77", "#B2DF8A", "#E3BE00", "#FB9A99",
+    "#E7298A", "#910241", "#00CDD1", "#A6CEE3", "#CE1261", "#5E4FA2", "#8CA77B",
+    "#00441B", "#DEDC00", "#DCF0B9", "#8DD3C7", "#999999",
+]  # fmt: skip
+
+# Condition A / decreased, condition B / increased (CellChat differential colors)
+COND_COLORS = ("#2166AC", "#B2182B")
+DIFF_CMAP = LinearSegmentedColormap.from_list(
+    "sctruechat_diff", [COND_COLORS[0], "#F7F7F7", COND_COLORS[1]]
+)
+
+INK = "#222222"
+MUTED = "#7F7F7F"
+GRID = "#E6E6E6"
+
+_FONTS = [
+    f
+    for f in ("Arial", "Helvetica", "Liberation Sans", "DejaVu Sans")
+    if f in set(font_manager.get_font_names())
 ]
+_RC = {
+    "font.family": _FONTS,
+    "font.size": 8,
+    "text.color": INK,
+    "axes.labelcolor": INK,
+    "axes.edgecolor": INK,
+    "axes.linewidth": 0.6,
+    "axes.titlesize": 10,
+    "axes.labelsize": 9,
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "axes.axisbelow": True,
+    "xtick.color": INK,
+    "ytick.color": INK,
+    "xtick.labelsize": 8,
+    "ytick.labelsize": 8,
+    "xtick.major.width": 0.6,
+    "ytick.major.width": 0.6,
+    "xtick.major.size": 2.5,
+    "ytick.major.size": 2.5,
+    "grid.color": GRID,
+    "grid.linewidth": 0.5,
+    "legend.frameon": False,
+    "legend.fontsize": 7.5,
+    "legend.title_fontsize": 8,
+    "figure.dpi": 150,
+}
 
-COND_COLORS = ("#3C5488", "#E64B35")  # Condition A (navy), Condition B (vermilion)
+
+def pub_style(func: Callable) -> Callable:
+    """Run a plotting function under the package style without touching global rcParams."""
+
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        with plt.rc_context(_RC):
+            return func(*args, **kwargs)
+
+    return wrapper
 
 
-def get_cell_palette(
-    labels: list[str],
+def get_palette(
+    labels: Sequence[str],
     palette: dict[str, str] | list[str] | None = None,
 ) -> dict[str, str]:
-    """Return a consistent discrete color mapping for cell types or pathways."""
+    """Map labels to colors, interpolating when there are more labels than colors."""
+    n = len(labels)
+    colors = palette if isinstance(palette, list) else CELL_PALETTE
+    if n > len(colors):
+        ramp = LinearSegmentedColormap.from_list("cells", colors)
+        colors = [to_hex(ramp(i / (n - 1))) for i in range(n)]
+    mapping = dict(zip(labels, colors))
     if isinstance(palette, dict):
-        return {
-            lab: palette.get(lab, NPG_PALETTE[i % len(NPG_PALETTE)])
-            for i, lab in enumerate(labels)
-        }
-    colors = list(palette) if palette is not None else NPG_PALETTE
-    return {lab: colors[i % len(colors)] for i, lab in enumerate(labels)}
+        mapping.update({k: v for k, v in palette.items() if k in mapping})
+    return mapping
 
 
-def apply_pub_style(ax: plt.Axes, *, grid_axis: str | None = None) -> None:
-    """Apply clean publication-grade axes styling."""
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    ax.spines["left"].set_color("#374151")
-    ax.spines["bottom"].set_color("#374151")
-    ax.spines["left"].set_linewidth(0.8)
-    ax.spines["bottom"].set_linewidth(0.8)
-    ax.tick_params(colors="#1F2937", width=0.8, length=3.5)
-    if grid_axis is not None:
-        ax.grid(axis=grid_axis, linestyle="--", linewidth=0.5, color="#E5E7EB", alpha=0.85)
-        ax.set_axisbelow(True)
+def text_width(labels: Sequence[str], fontsize: float = 8) -> float:
+    """Approximate width in inches of the longest label."""
+    return max((len(str(s)) for s in labels), default=0) * fontsize * 0.56 / 72

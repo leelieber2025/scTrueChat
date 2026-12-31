@@ -3,9 +3,7 @@
 [![Python versions](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](https://github.com/leelieber2025/scTrueChat)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-**scTrueChat** is a pure-Python **cell–cell communication (CCC)** framework for dissociated single-cell RNA-seq. It combines cell-count-invariant orthogonal row–column normalization, CellChatDB v2 cofactors and pathway aggregation, donor-level differential testing, 2-hop paracrine cascade inference, and CellChat-style visualizations without any R dependency.
-
-> **Scope note:** `scTrueChat` is designed for **dissociated scRNA-seq** (`AnnData`). It does **not** currently incorporate spatial coordinates or physical diffusion distances (for spatial CCC, see COMMOT or SpatialCellChat).
+**scTrueChat** is a pure-Python **cell–cell communication (CCC)** framework for single-cell and spatial transcriptomics. It combines cell-count-invariant orthogonal row–column normalization, CellChatDB v2 cofactors and pathway aggregation, spatial proximity weighting & local hotspot mapping, donor-level differential testing, 2-hop paracrine cascade inference, and CellChat-style visualizations without any R dependency.
 
 ## Key Capabilities
 
@@ -19,16 +17,22 @@
 3. **Pathway Aggregation & Two-Condition Differential CCC (`stc.tl.aggregate_pathways`, `stc.tl.compare_conditions`)**:
    - Vectorized `noisy_or` (default, bounded in `[0, 1]`), `cellchat_sum`, `max`, and `mean` pathway pooling, plus `networkx`-based `signaling_roles` (Sender, Receiver, Mediator, Influencer).
    - **Pooled-reference (`A + B`) normalization** handling condition-specific cell types safely and separating **Magnitude Shift** (`delta_cdf`, `log2fc_mean`, `log2fc_ligand`) from **Specificity Rewiring** (`delta_spec`), with optional **`donor_key` pseudobulk statistical testing** on `log1p(lr_means)` + BH FDR.
-4. **2-Hop Paracrine Cascade Inference (`stc.tl.infer_cascades`)**:
+4. **Spatial Transcriptomics Support (`spatial_key="spatial"`, `stc.tl.spatial_local_scores`, `stc.pl.spatial_signal`)**:
+   - $O(N \log N)$ truncated Gaussian spatial kernel via `scipy.spatial.cKDTree` with coordinate-scale-invariant auto ranges (`1.8×` 1-NN for `Cell-Cell Contact`/`ECM-Receptor`, `6.0×` 1-NN for `Secreted Signaling`) and abundance-invariant contact enrichment weights (`spatial_weight`, `spatial_ortho_score`).
+   - Per-spot/cell local LR coupling scores and 2-panel tissue hotspot plots (`pl.spatial_signal`).
+5. **2-Hop Paracrine Cascade Inference (`stc.tl.infer_cascades`)**:
    - Decomposes signaling into `direct_score` (1-hop), `indirect_score` (2-hop), and `top_mediator` via **Mode A** (two-condition data-driven using pure ligand upregulation `log2fc_ligand`) or **Mode B** (single-condition perturbation relay prior).
-5. **CellChat-Style Visualizations (`stc.pl`)**:
-   - `dotplot`, `circle_plot`, `chord_plot` (`pycirclize`), dual-panel `info_flow`, `diff_heatmap` & `signaling_roles_heatmap` with marginal barplots, `rewiring_scatter`, and 3-column `cascade_sankey`.
+6. **CellChat-Style Visualizations (`stc.pl`)**:
+   - Networks: `circle_plot`, `hierarchy_plot`, `chord_plot`, `chord_gene_plot`, `network_heatmap`; L-R pairs: `dotplot`, `contribution`.
+   - Signaling roles: `signaling_roles_network`, `signaling_roles_heatmap`, `signaling_roles_scatter`.
+   - Two conditions: `compare_interactions`, `info_flow`, `diff_circle_plot`, `diff_heatmap`, `diff_dotplot`, `signaling_changes_scatter`.
+   - scTrueChat-specific: `rewiring_scatter`, `cascade_sankey`, `spatial_signal`.
 
 ## Positioning vs. Existing CCC Frameworks
 
 | Framework | Language | Default Cutoff / Trimming | Pathway Layer | Donor-Level Diff Testing | 2-Hop Cascades | Spatial Support |
 |---|---|---|---|---|---|---|
-| **scTrueChat** | Pure Python | `expr_prop=0.0`, no upper-tail trim | Built-in CellChatDB v2 (`noisy_or`/`sum`) | Pooled ref + `donor_key` pseudobulk FDR | Built-in (`infer_cascades`) | No |
+| **scTrueChat** | Pure Python | `expr_prop=0.0`, no upper-tail trim | Built-in CellChatDB v2 (`noisy_or`/`sum`) | Pooled ref + `donor_key` pseudobulk FDR | Built-in (`infer_cascades`) | Yes (`cKDTree` proximity + local hotspots) |
 | **CellChat v2** | R | `triMean` / `truncatedMean` | Built-in CellChatDB v2 (`sum`) | Multi-object comparison (cell-level) | No | Yes (v2/v3) |
 | **LIANA** | Python / R | `expr_prop=0.1` | External | Via `liana.multi` / decoupler | No | Yes (LIANA+) |
 | **CellPhoneDB** | Python | `threshold=0.1` + permutation | Limited | Separate runs | No | Microenvironments |
@@ -74,12 +78,24 @@ diff = stc.tl.compare_conditions(
 cascades = stc.tl.infer_cascades(adata, diff_lr=diff["lr"])
 
 # 4. Publication-grade CellChat-style visualizations
-stc.pl.dotplot(adata, top_n=20)
 stc.pl.circle_plot(adata, pathway="TNF")
+stc.pl.hierarchy_plot(adata, pathway="TNF", receivers=["CD4 T", "CD8 T"])
 stc.pl.chord_plot(adata, pathway="TNF")
+stc.pl.chord_gene_plot(adata, pathways=["TNF", "CCL"])
+stc.pl.network_heatmap(adata, pathway="TNF")
+stc.pl.dotplot(adata, top_n=20)
+stc.pl.contribution(adata, pathway="TNF")
+stc.pl.signaling_roles_network(adata, pathway="TNF")
 stc.pl.signaling_roles_heatmap(adata, pattern="outgoing")
-stc.pl.info_flow(diff["pathway"], condition_a_label="Control", condition_b_label="Treated")
+stc.pl.signaling_roles_scatter(adata)
+
+labels = dict(condition_a_label="Control", condition_b_label="Treated")
+stc.pl.compare_interactions(diff["lr"], **labels)
+stc.pl.info_flow(diff["pathway"], **labels)
+stc.pl.diff_circle_plot(diff["pathway"], pathway="TNF")
 stc.pl.diff_heatmap(diff["pathway"], pathway="TNF")
+stc.pl.diff_dotplot(diff["lr"], direction="up", **labels)
+stc.pl.signaling_changes_scatter(diff["pathway"], cell_type="CD4 T", **labels)
 stc.pl.rewiring_scatter(diff["pathway"])
 stc.pl.cascade_sankey(cascades, top_n=15)
 ```

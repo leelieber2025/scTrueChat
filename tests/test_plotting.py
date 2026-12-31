@@ -2,46 +2,118 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import pytest
 
 import sctruechat as stc
+from sctruechat.pl._style import CELL_PALETTE, get_palette
+
+pl = stc.pl
 
 
-def test_all_cellchat_style_plots_render(synthetic_adata):
+@pytest.fixture
+def ctrl(synthetic_adata):
     ctrl = synthetic_adata[synthetic_adata.obs["condition"] == "ctrl"].copy()
-    stc.tl.communicate(ctrl, groupby="cell_type", resource="sctruechat_human")
-    diff = stc.tl.compare_conditions(
+    stc.tl.communicate(ctrl, groupby="cell_type", n_perms=10)
+    return ctrl
+
+
+@pytest.fixture
+def diff(synthetic_adata):
+    return stc.tl.compare_conditions(
         synthetic_adata,
         groupby="cell_type",
         condition_key="condition",
         condition_a="ctrl",
         condition_b="stim",
-        resource="sctruechat_human",
+        donor_key="donor",
     )
 
-    fig1 = stc.pl.dotplot(ctrl, top_n=5)
-    assert isinstance(fig1, plt.Figure)
-    plt.close(fig1)
 
-    fig2 = stc.pl.info_flow(diff["pathway"], condition_a_label="Ctrl", condition_b_label="Stim")
-    assert isinstance(fig2, plt.Figure)
-    plt.close(fig2)
+@pytest.fixture(autouse=True)
+def close_figures():
+    yield
+    plt.close("all")
 
-    fig3 = stc.pl.diff_heatmap(diff["pathway"], pathway="TNF")
-    assert isinstance(fig3, plt.Figure)
-    plt.close(fig3)
 
-    fig4 = stc.pl.signaling_roles_heatmap(ctrl, pattern="outgoing")
-    assert isinstance(fig4, plt.Figure)
-    plt.close(fig4)
+def _render(obj):
+    fig = obj if isinstance(obj, plt.Figure) else obj.figure
+    fig.canvas.draw()
+    return fig
 
-    ax5 = stc.pl.rewiring_scatter(diff["pathway"])
-    assert isinstance(ax5, plt.Axes)
-    plt.close(ax5.figure)
 
-    ax6 = stc.pl.circle_plot(ctrl, pathway="TNF")
-    assert isinstance(ax6, plt.Axes)
-    plt.close(ax6.figure)
+@pytest.mark.parametrize(
+    "plot",
+    [
+        lambda a: pl.circle_plot(a),
+        lambda a: pl.circle_plot(a, pathway="TNF", top_edges=None),
+        lambda a: pl.hierarchy_plot(a, receivers=["T_cell"]),
+        lambda a: pl.chord_plot(a, pathway="TNF"),
+        lambda a: pl.chord_gene_plot(a, pathways="TNF"),
+        lambda a: pl.network_heatmap(a, pathway="TNF", annotate=True),
+        lambda a: pl.dotplot(a, top_n=5, title="LR"),
+        lambda a: pl.contribution(a, pathway="TNF"),
+        lambda a: pl.signaling_roles_network(a, pathway="TNF"),
+        lambda a: pl.signaling_roles_heatmap(a, pattern="incoming"),
+        lambda a: pl.signaling_roles_scatter(a),
+    ],
+)
+def test_single_condition_plots(ctrl, plot):
+    _render(plot(ctrl))
 
-    fig7 = stc.pl.chord_plot(ctrl, pathway="TNF")
-    assert isinstance(fig7, plt.Figure)
-    plt.close(fig7)
+
+@pytest.mark.parametrize(
+    "plot",
+    [
+        lambda d: pl.compare_interactions(d["lr"]),
+        lambda d: pl.info_flow(d["pathway"]),
+        lambda d: pl.info_flow(d["pathway"], mode="stacked"),
+        lambda d: pl.info_flow(d["pathway"], mode="paired"),
+        lambda d: pl.diff_circle_plot(d["pathway"]),
+        lambda d: pl.diff_heatmap(d["pathway"], pathway="TNF", annotate=True),
+        lambda d: pl.diff_dotplot(d["lr"], direction="up"),
+        lambda d: pl.signaling_changes_scatter(d["pathway"], cell_type="Mono"),
+        lambda d: pl.rewiring_scatter(d["pathway"]),
+    ],
+)
+def test_two_condition_plots(diff, plot):
+    _render(plot(diff))
+
+
+def test_colors_are_stable_across_pathway_subsets(ctrl):
+    pw = ctrl.uns["sctruechat"]["pathway_res"]
+    colors = get_palette(sorted(set(pw["source"]) | set(pw["target"])))
+    for pathway in (None, "TNF"):
+        ax = pl.circle_plot(ctrl, pathway=pathway)
+        faces = {t.get_text(): n.get_markerfacecolor() for t, n in zip(ax.texts, ax.lines)}
+        assert {c: faces[c] for c in colors} == colors
+
+
+def test_palette_interpolates_beyond_26_labels():
+    labels = [f"c{i}" for i in range(40)]
+    assert len(set(get_palette(labels).values())) == 40
+    assert get_palette(["a", "b"], {"b": "#000000"}) == {"a": CELL_PALETTE[0], "b": "#000000"}
+
+
+def test_diff_heatmap_margins_keep_gain_and_loss_separate():
+    df = pd.DataFrame(
+        {
+            "source": ["A", "A"],
+            "target": ["A", "B"],
+            "pathway_name": "P",
+            "delta_pathway": [0.5, -0.5],
+        }
+    )
+    fig = pl.diff_heatmap(df)
+    widths = [p.get_width() for ax in fig.axes for p in ax.patches]
+    assert np.isclose(widths, 0.5).any() and np.isclose(widths, -0.5).any()
+
+
+def test_invalid_arguments(ctrl, diff):
+    with pytest.raises(ValueError, match="No interactions left"):
+        pl.circle_plot(ctrl, pathway="NOPE")
+    with pytest.raises(ValueError, match="Unknown receivers"):
+        pl.hierarchy_plot(ctrl, receivers=["NOPE"])
+    with pytest.raises(ValueError, match="Unknown mode"):
+        pl.info_flow(diff["pathway"], mode="NOPE")

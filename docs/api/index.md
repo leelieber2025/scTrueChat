@@ -17,17 +17,29 @@
 .. autofunction:: sctruechat.tl.signaling_roles
 .. autofunction:: sctruechat.tl.compare_conditions
 .. autofunction:: sctruechat.tl.infer_cascades
+.. autofunction:: sctruechat.tl.spatial_local_scores
 ```
 
 ## Plotting (`sctruechat.pl`)
 
 ```{eval-rst}
-.. autofunction:: sctruechat.pl.dotplot
 .. autofunction:: sctruechat.pl.circle_plot
+.. autofunction:: sctruechat.pl.hierarchy_plot
 .. autofunction:: sctruechat.pl.chord_plot
-.. autofunction:: sctruechat.pl.info_flow
-.. autofunction:: sctruechat.pl.diff_heatmap
+.. autofunction:: sctruechat.pl.chord_gene_plot
+.. autofunction:: sctruechat.pl.network_heatmap
+.. autofunction:: sctruechat.pl.dotplot
+.. autofunction:: sctruechat.pl.contribution
+.. autofunction:: sctruechat.pl.signaling_roles_network
 .. autofunction:: sctruechat.pl.signaling_roles_heatmap
+.. autofunction:: sctruechat.pl.signaling_roles_scatter
+.. autofunction:: sctruechat.pl.compare_interactions
+.. autofunction:: sctruechat.pl.info_flow
+.. autofunction:: sctruechat.pl.diff_circle_plot
+.. autofunction:: sctruechat.pl.diff_heatmap
+.. autofunction:: sctruechat.pl.diff_dotplot
+.. autofunction:: sctruechat.pl.signaling_changes_scatter
 .. autofunction:: sctruechat.pl.rewiring_scatter
 .. autofunction:: sctruechat.pl.cascade_sankey
+.. autofunction:: sctruechat.pl.spatial_signal
 ```
