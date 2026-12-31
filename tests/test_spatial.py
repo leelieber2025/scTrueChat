@@ -128,3 +128,106 @@ def test_lr_plots_drop_spatially_blocked_pairs(spatial_result):
     fig = stc.pl.dotplot(spatial_result, sources=["A"], pathways="TNF")
     receivers = [t.get_text() for t in fig.axes[0].get_xticklabels()]
     assert "B" in receivers and "C" not in receivers
+
+
+def test_no_cross_section_expression_leakage():
+    """Complementary expression in two different sections must yield spatial_score == 0."""
+    rng = np.random.default_rng(42)
+    n = 20
+    genes = ["L1", "R1", *[f"BG{i}" for i in range(30)]]
+    # Section 1: A expresses L1=4, B expresses R1=0
+    X1 = rng.exponential(0.1, size=(2 * n, len(genes))).astype(np.float32)
+    X1[:, 0] = 0.0
+    X1[:, 1] = 0.0
+    X1[:n, 0] = 4.0
+    # Section 2: A expresses L1=0, B expresses R1=4
+    X2 = rng.exponential(0.1, size=(2 * n, len(genes))).astype(np.float32)
+    X2[:, 0] = 0.0
+    X2[:, 1] = 0.0
+    X2[n:, 1] = 4.0
+
+    coords = np.vstack([rng.uniform(0, 5, (2 * n, 2)), rng.uniform(0, 5, (2 * n, 2))])
+    obs = pd.DataFrame(
+        {
+            "ct": (["A"] * n + ["B"] * n) * 2,
+            "section": ["S1"] * (2 * n) + ["S2"] * (2 * n),
+        }
+    )
+    adata = ad.AnnData(X=sp.csr_matrix(np.vstack([X1, X2])), obs=obs, var=pd.DataFrame(index=genes))
+    adata.obsm["spatial"] = coords
+    res = pd.DataFrame({"ligand": ["L1"], "receptor": ["R1"], "pathway_name": ["P1"]})
+
+    lr = stc.tl.communicate(
+        adata,
+        groupby="ct",
+        resource=res,
+        spatial_key="spatial",
+        sample_key="section",
+        spatial_aggregation="per_sample",
+        pathway_method=None,
+        input="lognorm",
+    )
+    ab = lr[(lr["source"] == "A") & (lr["target"] == "B")].iloc[0]
+    assert ab["spatial_score"] == 0.0
+    assert ab["n_samples_present"] == 2
+    assert ab["n_samples_detected"] == 0
+
+
+def test_per_section_auto_radius_and_rigid_invariance():
+    """Sections with 10x different spacing both get valid radii; rigid transforms leave scores invariant."""
+    # Section A: 100 spots on 10x10 grid with spacing 1; Section B: 20 spots on 5x4 grid with spacing 10
+    gx1, gy1 = np.meshgrid(np.arange(10, dtype=float), np.arange(10, dtype=float))
+    pts1 = np.column_stack([gx1.ravel(), gy1.ravel()])
+    gx2, gy2 = np.meshgrid(np.arange(5, dtype=float) * 10.0, np.arange(4, dtype=float) * 10.0)
+    pts2 = np.column_stack([gx2.ravel(), gy2.ravel()])
+    coords = np.vstack([pts1, pts2])
+
+    rng = np.random.default_rng(19)
+    n_tot = len(coords)
+    genes = ["L1", "R1", *[f"BG{i}" for i in range(20)]]
+    X = rng.exponential(0.5, size=(n_tot, len(genes))).astype(np.float32)
+    X[:, 0] += 1.5
+    X[:, 1] += 1.5
+    obs = pd.DataFrame(
+        {
+            "ct": ["A" if i % 2 == 0 else "B" for i in range(n_tot)],
+            "section": ["secA"] * len(pts1) + ["secB"] * len(pts2),
+        }
+    )
+    adata = ad.AnnData(X=sp.csr_matrix(X), obs=obs, var=pd.DataFrame(index=genes))
+    adata.obsm["spatial"] = coords
+    res = pd.DataFrame({"ligand": ["L1"], "receptor": ["R1"], "pathway_name": ["P1"]})
+
+    lr = stc.tl.communicate(
+        adata,
+        groupby="ct",
+        resource=res,
+        spatial_key="spatial",
+        sample_key="section",
+        pathway_method=None,
+        input="lognorm",
+    )
+    ranges = adata.uns["sctruechat"]["params"]["spatial_ranges"]
+    assert np.isclose(ranges["secA"]["contact_range"], 1.8, atol=1e-6)
+    assert np.isclose(ranges["secB"]["contact_range"], 18.0, atol=1e-6)
+    assert (lr["n_samples_detected"] == 2).all()
+
+    # Translation + rotation invariance on continuous coordinates (avoids exact grid-boundary ties)
+    ad_cont = _make_spatial_adata(scale=1.0)
+    lr_c = stc.tl.communicate(
+        ad_cont, groupby="ct", resource="sctruechat_human", spatial_key="spatial", pathway_method=None
+    )
+    ad_rot = ad_cont.copy()
+    theta = np.pi / 3
+    rot = np.array([[np.cos(theta), -np.sin(theta)], [np.sin(theta), np.cos(theta)]])
+    ad_rot.obsm["spatial"] = ad_cont.obsm["spatial"] @ rot.T + np.array([500.0, -300.0])
+    lr_rot = stc.tl.communicate(
+        ad_rot, groupby="ct", resource="sctruechat_human", spatial_key="spatial", pathway_method=None
+    )
+    key = ["source", "target", "interaction_name"]
+    assert np.allclose(
+        lr_c.sort_values(key)["spatial_score"].to_numpy(),
+        lr_rot.sort_values(key)["spatial_score"].to_numpy(),
+        atol=1e-6,
+    )
+

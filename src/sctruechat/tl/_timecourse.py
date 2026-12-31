@@ -124,7 +124,13 @@ def _empty_timecourse_tables() -> dict[str, pd.DataFrame]:
 
 
 def _interaction_f_pvalue(df: pd.DataFrame, timepoints: list[str], treated: str) -> float:
-    """Two-way OLS F-test for time × treatment interaction on log1p(pathway_score)."""
+    """Two-way OLS F-test for time × treatment interaction on log1p(pathway_score).
+
+    When the same donors are measured across multiple timepoints, includes donor
+    fixed-effect dummies (within-donor repeated-measures ANOVA, equivalent to
+    paired difference-in-differences for 2 timepoints) so donor baseline variance
+    does not mask interaction effects.
+    """
     sub = df.dropna(subset=["pathway_score"])
     tps_present = [tp for tp in timepoints if tp in set(sub["timepoint"])]
     if len(tps_present) < 2 or sub["group"].nunique() < 2:
@@ -137,7 +143,17 @@ def _interaction_f_pvalue(df: pd.DataFrame, timepoints: list[str], treated: str)
     t_dummies = np.column_stack(
         [(sub["timepoint"].to_numpy() == tp).astype(np.float64) for tp in tps_present[1:]]
     )
-    X_red = np.column_stack([np.ones(n), g, t_dummies])
+    cols = [np.ones(n), g, t_dummies]
+    if "donor" in sub.columns:
+        tp_per_donor = sub.groupby("donor", observed=True)["timepoint"].nunique()
+        if (tp_per_donor >= 2).any():
+            donors_u = sorted(sub["donor"].unique().tolist())
+            if len(donors_u) >= 2:
+                d_dummies = np.column_stack(
+                    [(sub["donor"].to_numpy() == d).astype(np.float64) for d in donors_u[1:]]
+                )
+                cols.append(d_dummies)
+    X_red = np.column_stack(cols)
     X_full = np.column_stack([X_red, t_dummies * g[:, None]])
     rank_red = int(np.linalg.matrix_rank(X_red))
     rank_full = int(np.linalg.matrix_rank(X_full))
@@ -302,7 +318,23 @@ def _compute_donor_stats_fast(
     # Map each pathway to its donor-testable shared (source_idx, target_idx) pairs per timepoint
     pw_shared_edges: dict[tuple[str, str], np.ndarray] = {}
     pw_shared_cts: dict[tuple[str, str], np.ndarray] = {}
+    # Map each (tp, interaction_name) to its exact kept (source, target) boolean mask so
+    # donor aggregation NEVER re-introduces LR-edges filtered out in the main pass.
+    valid_lr_mask: dict[tuple[str, str], np.ndarray] = {}
+    pw_shared_edges: dict[tuple[str, str], np.ndarray] = {}
+    pw_shared_cts: dict[tuple[str, str], np.ndarray] = {}
     shared_lr = lr_df.loc[lr_df["composition"] == "shared"]
+    for (tp, inter), grp_df in shared_lr.groupby(["timepoint", "interaction_name"], observed=True):
+        ok_cts = testable_cts_by_tp.get(tp, set())
+        grp_ok = grp_df.loc[grp_df["source"].isin(ok_cts) & grp_df["target"].isin(ok_cts)]
+        if grp_ok.empty:
+            continue
+        mask = np.zeros((n_ct, n_ct), dtype=bool)
+        s_arr = grp_ok["source"].map(ct_to_i).to_numpy(dtype=np.int64)
+        t_arr_i = grp_ok["target"].map(ct_to_i).to_numpy(dtype=np.int64)
+        mask[s_arr, t_arr_i] = True
+        valid_lr_mask[(tp, inter)] = mask
+
     for (tp, pw), grp_df in shared_lr.groupby(["timepoint", "pathway_name"], observed=True):
         ok_cts = testable_cts_by_tp.get(tp, set())
         grp_ok = grp_df.loc[grp_df["source"].isin(ok_cts) & grp_df["target"].isin(ok_cts)]
@@ -314,66 +346,81 @@ def _compute_donor_stats_fast(
         pw_shared_edges[(tp, pw)] = np.column_stack([s_arr, t_arr_i])
         pw_shared_cts[(tp, pw)] = np.unique(np.concatenate([s_arr, t_arr_i]))
 
-    # Accumulate per-donor pathway scores (and per-donor outgoing/incoming cluster scores)
-    # Shape: pathway -> (n_d, n_ct, n_ct) accumulated cleanly via sum or noisy-OR
-    use_noisy = pathway_method == "noisy_or"
-    pw_names = sorted({r.pathway_name for r in valid_rows})
-    pw_to_idx = {pw: i for i, pw in enumerate(pw_names)}
-    n_pw = len(pw_names)
-    pw_edge_mat = (
-        np.ones((n_d, n_pw, n_ct, n_ct), dtype=np.float64)
-        if use_noisy
-        else np.zeros((n_d, n_pw, n_ct, n_ct), dtype=np.float64)
-    )
-
+    # Group interactions by pathway so we only allocate ONE (n_d, n_ct, n_ct) array at a time
+    # (avoids O(n_d * n_pw * n_ct^2) memory) and support sum / cellchat_sum / mean / max / noisy_or.
+    rows_by_pw: dict[str, list] = {}
     for row in valid_rows:
-        l_ids = [gene_to_idx[g] for g in row.ligand_subunits]
-        r_ids = [gene_to_idx[g] for g in row.receptor_subunits]
-        if not global_subunit_expr_ok(glob_n_by_gene, l_ids, r_ids, min_expr_cells):
-            continue
-        if not complex_coexpr_ok(n_expr_ct_gene, l_ids, ct_min_expr) or not complex_coexpr_ok(
-            n_expr_ct_gene, r_ids, ct_min_expr
-        ):
-            continue
-        if cofactors:
-            cf_l_pool = cofactor_factor(
-                means_pool, gene_to_idx, cofactors, row.agonist, row.antagonist
-            )
-            cf_r_pool = cofactor_factor(
-                means_pool, gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
-            )
-            cf_l = cofactor_factor(
-                flat_d, gene_to_idx, cofactors, row.agonist, row.antagonist
-            ).reshape(n_d, n_ct)
-            cf_r = cofactor_factor(
-                flat_d, gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
-            ).reshape(n_d, n_ct)
-        else:
-            cf_l_pool = cf_r_pool = cf_l = cf_r = 1.0
+        rows_by_pw.setdefault(row.pathway_name, []).append(row)
 
-        l_col, l_row, _ = v3b_side_ref(means_pool, l_ids, cf_l_pool)
-        r_col, r_row, _ = v3b_side_ref(means_pool, r_ids, cf_r_pool)
-        if l_row <= 0 or r_row <= 0:
-            continue
-        l_s = v3b_side_score(d_means, l_ids, cf_l, ref=(l_col, l_row))  # (n_d, n_ct)
-        r_s = v3b_side_score(d_means, r_ids, cf_r, ref=(r_col, r_row))  # (n_d, n_ct)
-        pair_s = l_s[:, :, None] * r_s[:, None, :]  # (n_d, n_ct, n_ct)
-        p_idx = pw_to_idx[row.pathway_name]
-        if use_noisy:
-            pw_edge_mat[:, p_idx] *= 1.0 - np.clip(pair_s, 0.0, 1.0)
-        else:
-            pw_edge_mat[:, p_idx] += pair_s
-
-    if use_noisy:
-        pw_edge_mat = 1.0 - pw_edge_mat
-
-    # Extract per-donor pathway totals strictly over donor-testable shared cell pairs
+    donor_tps = [tp for tp, _, _ in donor_keys]
     pw_d_rows = []
-    cl_d_rows = []
-    for d_i, (tp, grp, donor) in enumerate(donor_keys):
-        sh_cts = sorted(testable_cts_by_tp.get(tp, set()))
-        sh_idx = np.array([ct_to_i[c] for c in sh_cts], dtype=np.int64)
-        for p_idx, pw in enumerate(pw_names):
+    cl_tot_mat = np.zeros((n_d, n_ct, n_ct), dtype=np.float64)
+
+    for pw, pw_rows in sorted(rows_by_pw.items()):
+        if pathway_method == "noisy_or":
+            acc = np.ones((n_d, n_ct, n_ct), dtype=np.float64)
+        elif pathway_method == "max":
+            acc = np.zeros((n_d, n_ct, n_ct), dtype=np.float64)
+        else:
+            acc = np.zeros((n_d, n_ct, n_ct), dtype=np.float64)
+        cnt = np.zeros((n_d, n_ct, n_ct), dtype=np.int32)
+
+        for row in pw_rows:
+            l_ids = [gene_to_idx[g] for g in row.ligand_subunits]
+            r_ids = [gene_to_idx[g] for g in row.receptor_subunits]
+            if not global_subunit_expr_ok(glob_n_by_gene, l_ids, r_ids, min_expr_cells):
+                continue
+            if not complex_coexpr_ok(n_expr_ct_gene, l_ids, ct_min_expr) or not complex_coexpr_ok(
+                n_expr_ct_gene, r_ids, ct_min_expr
+            ):
+                continue
+            if cofactors:
+                cf_l_pool = cofactor_factor(
+                    means_pool, gene_to_idx, cofactors, row.agonist, row.antagonist
+                )
+                cf_r_pool = cofactor_factor(
+                    means_pool, gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
+                )
+                cf_l = cofactor_factor(
+                    flat_d, gene_to_idx, cofactors, row.agonist, row.antagonist
+                ).reshape(n_d, n_ct)
+                cf_r = cofactor_factor(
+                    flat_d, gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
+                ).reshape(n_d, n_ct)
+            else:
+                cf_l_pool = cf_r_pool = cf_l = cf_r = 1.0
+
+            l_col, l_row, _ = v3b_side_ref(means_pool, l_ids, cf_l_pool)
+            r_col, r_row, _ = v3b_side_ref(means_pool, r_ids, cf_r_pool)
+            if l_row <= 0 or r_row <= 0:
+                continue
+            l_s = v3b_side_score(d_means, l_ids, cf_l, ref=(l_col, l_row))  # (n_d, n_ct)
+            r_s = v3b_side_score(d_means, r_ids, cf_r, ref=(r_col, r_row))  # (n_d, n_ct)
+            pair_s = l_s[:, :, None] * r_s[:, None, :]  # (n_d, n_ct, n_ct)
+
+            for d_i, tp in enumerate(donor_tps):
+                m_edge = valid_lr_mask.get((tp, row.interaction_name))
+                if m_edge is None:
+                    continue
+                vals_d = np.where(m_edge, pair_s[d_i], 0.0)
+                if pathway_method == "noisy_or":
+                    acc[d_i] *= 1.0 - np.where(m_edge, np.clip(pair_s[d_i], 0.0, 1.0), 0.0)
+                elif pathway_method == "max":
+                    acc[d_i] = np.maximum(acc[d_i], vals_d)
+                else:
+                    acc[d_i] += vals_d
+                cnt[d_i] += m_edge.astype(np.int32)
+
+        if pathway_method == "noisy_or":
+            pw_mat = np.where(cnt > 0, 1.0 - acc, 0.0)
+        elif pathway_method == "mean":
+            pw_mat = np.where(cnt > 0, acc / np.maximum(cnt, 1), 0.0)
+        else:
+            pw_mat = acc
+
+        cl_tot_mat += pw_mat
+
+        for d_i, (tp, grp, donor) in enumerate(donor_keys):
             edges = pw_shared_edges.get((tp, pw))
             if edges is None or len(edges) == 0:
                 continue
@@ -381,13 +428,23 @@ def _compute_donor_stats_fast(
             if not d_pres[d_i, req_cts].all():
                 val = np.nan
             else:
-                val = float(pw_edge_mat[d_i, p_idx, edges[:, 0], edges[:, 1]].sum())
+                val = float(pw_mat[d_i, edges[:, 0], edges[:, 1]].sum())
             pw_d_rows.append(
-                {"timepoint": tp, "group": grp, "donor": donor, "pathway_name": pw, "pathway_score": val}
+                {
+                    "timepoint": tp,
+                    "group": grp,
+                    "donor": donor,
+                    "pathway_name": pw,
+                    "pathway_score": val,
+                }
             )
-        # Cluster outgoing/incoming over shared cell types only
+
+    cl_d_rows = []
+    for d_i, (tp, grp, donor) in enumerate(donor_keys):
+        sh_cts = sorted(testable_cts_by_tp.get(tp, set()))
+        sh_idx = np.array([ct_to_i[c] for c in sh_cts], dtype=np.int64)
         if len(sh_idx) >= 2 and d_pres[d_i, sh_idx].all():
-            tot_mat = pw_edge_mat[d_i][:, sh_idx][:, :, sh_idx].sum(axis=0)  # (n_sh, n_sh)
+            tot_mat = cl_tot_mat[d_i][sh_idx][:, sh_idx]  # (n_sh, n_sh)
             out_v = tot_mat.sum(axis=1)
             in_v = tot_mat.sum(axis=0)
             for k_c, ct in enumerate(sh_cts):
@@ -501,6 +558,7 @@ def compare_timecourse(
     *,
     donor_key: str | None = None,
     pseudo_replicates: int | None = None,
+    edge_scope: str = "within_timepoint",
     layer: str | None = None,
     use_raw: bool = False,
     input: str = "auto",
@@ -557,6 +615,10 @@ def compare_timecourse(
         ``pseudo_replicates`` balanced pseudo-replicates (emitting a warning that
         p-values reflect within-sample variability, not biological replicates).
     """
+    if edge_scope not in {"within_timepoint", "global_shared"}:
+        raise ValueError(
+            f"Unknown edge_scope {edge_scope!r}. Choose from 'within_timepoint', 'global_shared'."
+        )
     for col in (groupby, time_key, group_key):
         if col not in adata.obs.columns:
             raise KeyError(f"Column {col!r} not found in adata.obs.")
@@ -607,6 +669,9 @@ def compare_timecourse(
                 UserWarning,
                 stacklevel=2,
             )
+    if edge_scope == "global_shared":
+        global_sh = set.intersection(*shared_cts_by_tp.values()) if shared_cts_by_tp else set()
+        shared_cts_by_tp = {tp: set(global_sh) for tp in tp_list}
 
     tmp_col = "_sctruechat_tc_cond"
     work = adata.copy()
@@ -714,17 +779,28 @@ def compare_timecourse(
     )
     pw_df["composition"] = _composition_col(pw_df)
 
-    # Summarize strictly over shared cell-type pairs at each timepoint
-    pw_shared = pw_df.loc[pw_df["composition"] == "shared"]
+    # Summarize strictly over shared cell-type pairs (within-timepoint or global_shared)
+    if edge_scope == "global_shared":
+        g_cts = shared_cts_by_tp[tp_list[0]]
+        pw_shared = pw_df.loc[
+            (pw_df["composition"] == "shared")
+            & pw_df["source"].isin(g_cts)
+            & pw_df["target"].isin(g_cts)
+        ]
+    else:
+        pw_shared = pw_df.loc[pw_df["composition"] == "shared"]
 
     pw_sum = (
-        pw_shared.groupby(["timepoint", "pathway_name"], observed=True)[
-            ["score_control", "score_treated"]
-        ]
-        .sum()
+        pw_shared.groupby(["timepoint", "pathway_name"], observed=True)
+        .agg(
+            score_control=("score_control", "sum"),
+            score_treated=("score_treated", "sum"),
+            n_edges=("delta_score", "size"),
+        )
         .reset_index()
     )
     pw_sum["delta_score"] = pw_sum["score_treated"] - pw_sum["score_control"]
+    pw_sum["mean_edge_strength"] = pw_sum["delta_score"] / np.maximum(pw_sum["n_edges"], 1)
     pw_sum["log2fc_score"] = np.log2(
         (pw_sum["score_treated"] + _LOG2FC_EPS) / (pw_sum["score_control"] + _LOG2FC_EPS)
     )

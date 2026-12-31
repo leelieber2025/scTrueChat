@@ -37,16 +37,36 @@ def auto_spatial_ranges(
     if pts.ndim != 2 or pts.shape[0] < 2:
         raise ValueError("Spatial coordinates must be a 2D array with at least 2 observations.")
     samples = np.zeros(len(pts), dtype=np.int64) if samples is None else samples
-    sections = [pts[samples == s] for s in np.unique(samples)]
+    sections = [pts[samples == s] for s in np.unique(samples) if int((samples == s).sum()) >= 2]
+    if not sections:
+        return 1.8, 6.0
     nn1 = np.concatenate([cKDTree(p).query(p, k=2)[0][:, 1] for p in sections])
     pos_nn = nn1[(nn1 > 0) & np.isfinite(nn1)]
     d_nn = float(np.median(pos_nn)) if len(pos_nn) > 0 else 1.0
     return 1.8 * d_nn, 6.0 * d_nn
 
 
+def auto_spatial_ranges_per_section(
+    coords: np.ndarray, samples: np.ndarray
+) -> dict[int, tuple[float, float]]:
+    """Infer ``(contact_range, secreted_range)`` independently per tissue section."""
+    pts = np.asarray(coords, dtype=np.float64)
+    out: dict[int, tuple[float, float]] = {}
+    for s in np.unique(samples):
+        p = pts[samples == s]
+        if len(p) < 2:
+            out[int(s)] = (1.8, 6.0)
+            continue
+        nn1 = cKDTree(p).query(p, k=2)[0][:, 1]
+        pos_nn = nn1[(nn1 > 0) & np.isfinite(nn1)]
+        d_nn = float(np.median(pos_nn)) if len(pos_nn) > 0 else 1.0
+        out[int(s)] = (1.8 * d_nn, 6.0 * d_nn)
+    return out
+
+
 def build_spatial_kernel(
     coords: np.ndarray,
-    radius: float,
+    radius: float | dict[int, float],
     *,
     samples: np.ndarray | None = None,
     sigma: float | None = None,
@@ -54,28 +74,32 @@ def build_spatial_kernel(
 ) -> sp.csr_matrix:
     """Build a truncated Gaussian spatial kernel matrix in ``O(N log N)`` via ``cKDTree``.
 
-    Only cells with the same ``samples`` value (tissue section) are neighbors.
+    Only cells with the same ``samples`` value (tissue section) are neighbors. ``radius``
+    may be a single float or a ``{section_code: radius}`` dict for multi-resolution sections.
     """
     pts = np.asarray(coords, dtype=np.float64)
     n = pts.shape[0]
-    if radius <= 0:
+    if not isinstance(radius, dict) and radius <= 0:
         raise ValueError(f"radius must be positive, got {radius}.")
-    sig = (radius / 2.0) if sigma is None else float(sigma)
 
     samples = np.zeros(n, dtype=np.int64) if samples is None else samples
     parts = []
     for s in np.unique(samples):
+        r_s = float(radius[int(s)]) if isinstance(radius, dict) else float(radius)
+        if r_s <= 0:
+            raise ValueError(f"radius must be positive, got {r_s}.")
+        sig_s = (r_s / 2.0) if sigma is None else float(sigma)
         idx = np.flatnonzero(samples == s)
         tree = cKDTree(pts[idx])
-        coo = tree.sparse_distance_matrix(tree, max_distance=radius, output_type="coo_matrix")
-        parts.append((idx[coo.row], idx[coo.col], coo.data))
-    rows, cols, d = (np.concatenate(p) for p in zip(*parts))
+        coo = tree.sparse_distance_matrix(tree, max_distance=r_s, output_type="coo_matrix")
+        w_s = np.exp(-0.5 * (coo.data / max(sig_s, 1e-12)) ** 2)
+        parts.append((idx[coo.row], idx[coo.col], w_s))
+    rows, cols, weights = (np.concatenate(p) for p in zip(*parts))
 
     if not include_self:
         keep = rows != cols
-        rows, cols, d = rows[keep], cols[keep], d[keep]
+        rows, cols, weights = rows[keep], cols[keep], weights[keep]
 
-    weights = np.exp(-0.5 * (d / max(sig, 1e-12)) ** 2)
     K = sp.csr_matrix((weights, (rows, cols)), shape=(n, n), dtype=np.float64)
     if include_self:
         K.setdiag(1.0)
@@ -87,7 +111,7 @@ def spatial_proximity_matrix(
     coords: np.ndarray,
     labels: np.ndarray,
     cell_types: list[str],
-    radius: float,
+    radius: float | dict[int, float],
     *,
     samples: np.ndarray | None = None,
     include_self: bool = False,

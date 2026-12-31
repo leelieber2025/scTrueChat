@@ -22,11 +22,17 @@ from ._expression import (
     lr_expression,
     rank_pct,
     resolve_expression_matrix,
+    v3b_side_ref,
     v3b_side_score,
     warn_missing_cofactor_species,
 )
 from ._pathway import aggregate_pathways, signaling_roles
-from ._spatial import auto_spatial_ranges, sample_labels, spatial_proximity_matrix
+from ._spatial import (
+    auto_spatial_ranges,
+    auto_spatial_ranges_per_section,
+    sample_labels,
+    spatial_proximity_matrix,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +164,7 @@ def communicate(
     spatial_key: str | None = None,
     spatial_range: str | float | tuple[float, float] = "auto",
     sample_key: str | None = None,
+    spatial_aggregation: str = "per_sample",
     include_self: bool = False,
     n_perms: int = 0,
     seed: int = 1337,
@@ -265,6 +272,10 @@ def communicate(
         raise ValueError(f"Unknown bg_mode {bg_mode!r}. Choose from 'auto', 'full', 'pearson'.")
     if rank_scope not in {"interaction", "global"}:
         raise ValueError(f"Unknown rank_scope {rank_scope!r}. Choose from 'interaction', 'global'.")
+    if spatial_aggregation not in {"per_sample", "pooled"}:
+        raise ValueError(
+            f"Unknown spatial_aggregation {spatial_aggregation!r}. Choose from 'per_sample', 'pooled'."
+        )
 
     res_df = load_resource(resource, annotation=annotation)
     eff_species = species or _infer_species(resource) or res_df.attrs.get("species")
@@ -305,18 +316,37 @@ def communicate(
     # Optional spatial proximity weighting (O(N log N) via cKDTree)
     w_contact: np.ndarray | None = None
     w_secreted: np.ndarray | None = None
+    spatial_ranges_used: dict | None = None
+    sec_means: np.ndarray | None = None
+    sec_present: np.ndarray | None = None
+    sec_w_contact: list[np.ndarray] | None = None
+    sec_w_secreted: list[np.ndarray] | None = None
     if spatial_key is not None:
         if spatial_key not in adata.obsm:
             raise KeyError(f"Spatial key {spatial_key!r} not found in adata.obsm.")
         coords = np.asarray(adata.obsm[spatial_key], dtype=np.float64)
         samples = sample_labels(adata, sample_key)
+        uniq_secs = np.unique(samples)
         if spatial_range == "auto":
-            c_range, s_range = auto_spatial_ranges(coords, samples)
+            if sample_key is not None and len(uniq_secs) > 1:
+                per_sec_r = auto_spatial_ranges_per_section(coords, samples)
+                c_range: float | dict[int, float] = {k: v[0] for k, v in per_sec_r.items()}
+                s_range: float | dict[int, float] = {k: v[1] for k, v in per_sec_r.items()}
+                sec_names = pd.factorize(adata.obs[sample_key])[1]
+                spatial_ranges_used = {
+                    str(sec_names[k]): {"contact_range": v[0], "secreted_range": v[1]}
+                    for k, v in per_sec_r.items()
+                }
+            else:
+                c_range, s_range = auto_spatial_ranges(coords, samples)
+                spatial_ranges_used = {"contact_range": c_range, "secreted_range": s_range}
         elif isinstance(spatial_range, numbers.Real):
             c_range = float(spatial_range)
             s_range = float(spatial_range)
+            spatial_ranges_used = {"contact_range": c_range, "secreted_range": s_range}
         elif isinstance(spatial_range, (tuple, list)) and len(spatial_range) == 2:
             c_range, s_range = float(spatial_range[0]), float(spatial_range[1])
+            spatial_ranges_used = {"contact_range": c_range, "secreted_range": s_range}
         else:
             raise ValueError(
                 "spatial_range must be 'auto', a positive float, or a (contact, secreted) tuple."
@@ -327,6 +357,31 @@ def communicate(
         w_secreted = spatial_proximity_matrix(
             coords, labels, cell_types, radius=s_range, samples=samples, include_self=include_self
         )
+        # Per-sample spatial scoring prevents cross-section expression leakage
+        if sample_key is not None and spatial_aggregation == "per_sample" and len(uniq_secs) > 1:
+            n_sec = len(uniq_secs)
+            sec_means = np.zeros((n_sec, len(cell_types), X.shape[1]), dtype=np.float64)
+            sec_present = np.zeros((n_sec, len(cell_types)), dtype=bool)
+            sec_w_contact, sec_w_secreted = [], []
+            for s_k, sec_code in enumerate(uniq_secs):
+                m_s = samples == sec_code
+                c_r = float(c_range[int(sec_code)]) if isinstance(c_range, dict) else float(c_range)
+                s_r = float(s_range[int(sec_code)]) if isinstance(s_range, dict) else float(s_range)
+                sec_w_contact.append(
+                    spatial_proximity_matrix(
+                        coords[m_s], labels[m_s], cell_types, radius=c_r, include_self=include_self
+                    )
+                )
+                sec_w_secreted.append(
+                    spatial_proximity_matrix(
+                        coords[m_s], labels[m_s], cell_types, radius=s_r, include_self=include_self
+                    )
+                )
+                for ct_i, ct in enumerate(cell_types):
+                    idx_sc = np.flatnonzero(m_s & (labels == ct))
+                    if len(idx_sc) > 0:
+                        sec_means[s_k, ct_i] = np.asarray(X[idx_sc].mean(axis=0)).ravel()
+                        sec_present[s_k, ct_i] = True
 
     gene_to_idx = {g: i for i, g in enumerate(var_names)}
     gene_means, gene_props, ct_bg_mean, ct_bg_std, ct_n_cells = _compute_group_stats(
@@ -417,8 +472,8 @@ def communicate(
         r_n_expr = np.rint(gene_props[:, r_ids].max(axis=1) * ct_n_cells)
 
         # V3b row specificity: per-subunit sqrt-NATMI -> soft gmean -> cofactor -> row-norm
-        l_spec = v3b_side_score(spec_means, l_ids, l_cf)
-        r_spec = v3b_side_score(spec_means, r_ids, r_cf)
+        l_col, l_row, l_spec = v3b_side_ref(spec_means, l_ids, l_cf)
+        r_col, r_row, r_spec = v3b_side_ref(spec_means, r_ids, r_cf)
 
         # Column transcriptome-wide normal CDF scaled by SD (cell-count invariant)
         l_cdf = np.where(l_mean > 0, norm.cdf(l_mean, loc=ct_bg_mean, scale=ct_bg_std), 0.0)
@@ -482,14 +537,38 @@ def communicate(
         if pearson_score is not None:
             data["pearson_resid"] = pearson_score
         if w_contact is not None and w_secreted is not None:
-            w_mat = (
-                w_contact
-                if row.annotation in {"Cell-Cell Contact", "ECM-Receptor"}
-                else w_secreted
-            )
-            sw = w_mat[s_i, t_i]
-            data["spatial_weight"] = sw
-            data["spatial_score"] = natmi_spec * sw
+            is_contact = row.annotation in {"Cell-Cell Contact", "ECM-Receptor"}
+            if sec_means is not None and sec_present is not None and sec_w_contact is not None and sec_w_secreted is not None:
+                n_sec = sec_means.shape[0]
+                if cofactors:
+                    flat_s = sec_means.reshape(-1, sec_means.shape[-1])
+                    cf_l_s = cofactor_factor(
+                        flat_s, gene_to_idx, cofactors, row.agonist, row.antagonist
+                    ).reshape(n_sec, n_ct)
+                    cf_r_s = cofactor_factor(
+                        flat_s, gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
+                    ).reshape(n_sec, n_ct)
+                else:
+                    cf_l_s = cf_r_s = 1.0
+                ls_k = v3b_side_score(sec_means, l_ids, cf_l_s, ref=(l_col, l_row))
+                rs_k = v3b_side_score(sec_means, r_ids, cf_r_s, ref=(r_col, r_row))
+                w_list = sec_w_contact if is_contact else sec_w_secreted
+                w_stack = np.stack([wm[s_i, t_i] for wm in w_list], axis=0)  # (n_sec, n_pairs)
+                pres_k = sec_present[:, s_i] & sec_present[:, t_i]
+                sp_k = ls_k[:, s_i] * rs_k[:, t_i] * w_stack
+                n_pres = pres_k.sum(axis=0)
+                n_det = ((sp_k > 0) & pres_k).sum(axis=0)
+                sw = np.where(n_pres > 0, (w_stack * pres_k).sum(axis=0) / np.maximum(n_pres, 1), 0.0)
+                sp_score = np.where(n_pres > 0, (sp_k * pres_k).sum(axis=0) / np.maximum(n_pres, 1), 0.0)
+                data["spatial_weight"] = sw
+                data["spatial_score"] = sp_score
+                data["n_samples_present"] = n_pres
+                data["n_samples_detected"] = n_det
+            else:
+                w_mat = w_contact if is_contact else w_secreted
+                sw = w_mat[s_i, t_i]
+                data["spatial_weight"] = sw
+                data["spatial_score"] = natmi_spec * sw
 
         records.append(pd.DataFrame(data))
         if n_perms > 0:
@@ -559,6 +638,9 @@ def communicate(
                 "rank_scope": rank_scope,
                 "spatial_key": spatial_key,
                 "sample_key": sample_key,
+                "spatial_aggregation": spatial_aggregation if (spatial_key and sample_key) else None,
+                "spatial_ranges": spatial_ranges_used,
+                "include_self": include_self if spatial_key is not None else None,
                 "n_perms": n_perms,
                 "pathway_method": pathway_method,
             },

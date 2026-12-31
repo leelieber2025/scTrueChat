@@ -354,3 +354,76 @@ def test_timecourse_missing_celltype_and_small_donor_and_empty_tp():
     plt.close(fig_hm)
 
 
+def test_timecourse_donor_mean_max_and_repeated_interaction_and_global_shared():
+    """Verify donor mean/max aggregation, repeated-donor interaction F-test, and global_shared scope."""
+    from sctruechat.tl._timecourse import _interaction_f_pvalue
+
+    # 1) Repeated-measures interaction F-test removes donor baseline variance
+    rng = np.random.default_rng(123)
+    rows = []
+    for d in range(8):
+        base = rng.normal(5.0, 3.0)  # huge donor baseline offset
+        for tp in ("t1", "t2"):
+            for grp in ("C", "T"):
+                eff = 1.5 if (tp == "t2" and grp == "T") else 0.0
+                rows.append(
+                    {
+                        "donor": f"D{d}",
+                        "timepoint": tp,
+                        "group": grp,
+                        "pathway_score": float(np.expm1(max(base + eff + rng.normal(0, 0.15), 0.1))),
+                    }
+                )
+    df_rep = pd.DataFrame(rows)
+    p_fwd = _interaction_f_pvalue(df_rep, ["t1", "t2"], "T")
+    p_rev = _interaction_f_pvalue(df_rep, ["t2", "t1"], "T")
+    assert p_fwd < 0.001
+    assert np.isclose(p_fwd, p_rev, rtol=1e-6)
+
+    # 2) pathway_method="mean" vs "max" vs "sum" + global_shared edge_scope
+    adata = _make_timecourse_adata(with_donors=True)
+    res_sum = stc.tl.compare_timecourse(
+        adata,
+        "cell_type",
+        "timepoint",
+        "group",
+        "Ctrl",
+        "Treated",
+        donor_key="donor",
+        pathway_method="cellchat_sum",
+        edge_scope="global_shared",
+        input="lognorm",
+        n_draws=2,
+    )
+    res_mean = stc.tl.compare_timecourse(
+        adata,
+        "cell_type",
+        "timepoint",
+        "group",
+        "Ctrl",
+        "Treated",
+        donor_key="donor",
+        pathway_method="mean",
+        edge_scope="global_shared",
+        input="lognorm",
+        n_draws=2,
+    )
+    res_max = stc.tl.compare_timecourse(
+        adata,
+        "cell_type",
+        "timepoint",
+        "group",
+        "Ctrl",
+        "Treated",
+        donor_key="donor",
+        pathway_method="max",
+        edge_scope="global_shared",
+        input="lognorm",
+        n_draws=2,
+    )
+    assert {"n_edges", "mean_edge_strength"}.issubset(res_sum["pathway_summary"].columns)
+    assert res_mean["pathway_summary"]["pvalue"].notna().any()
+    assert res_max["pathway_summary"]["pvalue"].notna().any()
+
+
+
