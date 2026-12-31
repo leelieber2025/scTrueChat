@@ -95,7 +95,7 @@ def compare_interactions(
     )
     totals = {
         "Number of interactions": df[["detection_a", "detection_b"]].sum().to_numpy(),
-        "Interaction strength": df[["ortho_score_a", "ortho_score_b"]].sum().to_numpy(),
+        "Interaction strength": df[["natmi_spec_a", "natmi_spec_b"]].sum().to_numpy(),
     }
     fig, axes = plt.subplots(1, 2, figsize=figsize, layout="constrained")
     for ax, (label, vals) in zip(axes, totals.items()):

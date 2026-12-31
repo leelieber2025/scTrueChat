@@ -29,8 +29,19 @@ expressed genes, Parse 10M) from unstimulated cells. Mean AUROC per cytokine, cu
 | Produced by the cells themselves (71) | **0.690** | 0.667 | 0.612 |
 | Same, `expr_prop=0.1` (29) | **0.707** | 0.664 | 0.616 |
 
-- `natmi_spec` alone predicts responders better than `ortho_score` in all three
-  scenarios (paired Wilcoxon p = 0.0003, 0.013 and 0.023).
+Mouse Immune Dictionary (Cui et al. 2024), cytokine injected into a mouse, PBS lymph node cells
+from GSE202186, 11 cell types annotated here from markers:
+
+| Scenario | `natmi_spec` | `ortho_score` | `scseq_cdf` |
+|---|---|---|---|
+| Whole transcriptome, 17 cytokines evaluated | **0.613** | 0.552 | 0.541 |
+| SuppTable9 cell-type means, 25 cytokines | **0.651** | 0.642 | 0.598 |
+
+- `natmi_spec` alone predicts responders better than `ortho_score` in every scenario of both
+  species (paired Wilcoxon p = 0.0003, 0.013 and 0.023 in human; p = 0.06 in mouse cells, where
+  only 17 cytokines can be evaluated; no difference on the mouse panel).
+- The second normalization adds nothing on its own evidence: on the human data a rank product of
+  NATMI with the standard-deviation CDF reaches 0.693, against 0.697 for NATMI alone.
 - Earlier versions of this page reported 0.750. That value combined NATMI with LIANA's
   scSeqComm score, which uses the standard error and therefore favors abundant cell types.
   Abundant cell types also have more detectable differentially expressed genes: the number

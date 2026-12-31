@@ -13,7 +13,7 @@ def _noisy_or(values: np.ndarray) -> float:
 
 def lr_score(lr_df: pd.DataFrame) -> str:
     """Default score of an L-R table: distance-weighted if it was computed with coordinates."""
-    return "spatial_ortho_score" if "spatial_ortho_score" in lr_df else "ortho_score"
+    return "spatial_score" if "spatial_score" in lr_df else "natmi_spec"
 
 
 def aggregate_pathways(
@@ -42,8 +42,8 @@ def aggregate_pathways(
         Aggregation operator: ``"noisy_or"`` (default), ``"cellchat_sum"``,
         ``"sum"``, ``"max"``, or ``"mean"``.
     score_col
-        Score column to aggregate. Defaults to ``"spatial_ortho_score"`` for spatial results
-        and ``"ortho_score"`` otherwise.
+        Score column to aggregate. Defaults to ``"spatial_score"`` for spatial results
+        and ``"natmi_spec"`` otherwise.
     key
         Key in ``adata.uns`` when an ``AnnData`` object is passed.
 

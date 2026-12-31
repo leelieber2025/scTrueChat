@@ -20,8 +20,9 @@ def infer_cascades(
     relay_prior: str | pd.DataFrame | None = "human",
     score_col: str | None = None,
     alpha: float = 0.20,
-    min_hop_score: float = 0.25,
+    min_hop_score: float = 0.01,
     lfc_thresh: float = 0.5,
+    include_condition_specific: bool = False,
     exclude_autocrine_relay: bool = False,
     key: str = "sctruechat",
 ) -> dict[str, pd.DataFrame]:
@@ -122,9 +123,12 @@ def infer_cascades(
         return {"paths": empty_paths, "summary": empty_summary}
 
     if diff_lr is not None:
-        # Mode A: ligand change only for L2, so that receptors of Hop 2 do not matter
-        up_l2 = diff_lr[diff_lr["log2fc_ligand"] >= lfc_thresh]
-        up_hop1 = diff_lr.loc[diff_lr["delta_ortho"] > 0, ["source", "target", "ligand"]]
+        # Mode A: ligand change only for L2, excluding condition-specific composition artifacts by default
+        diff_use = diff_lr
+        if not include_condition_specific and "composition" in diff_lr.columns:
+            diff_use = diff_lr[diff_lr["composition"] == "shared"]
+        up_l2 = diff_use[diff_use["log2fc_ligand"] >= lfc_thresh]
+        up_hop1 = diff_use.loc[diff_use["delta_spec"] > 0, ["source", "target", "ligand"]]
         if up_l2.empty or up_hop1.empty:
             paths = empty_paths
         else:

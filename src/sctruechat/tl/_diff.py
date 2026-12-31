@@ -335,7 +335,7 @@ def compare_conditions(
             per_pw = per_pw.reindex(pd.MultiIndex.from_frame(pathway[pw_keys]))
             pathway = _add_donor_stats(pathway, per_pw.to_numpy(), *donors)
 
-    result = {"lr": lr.sort_values("delta_ortho", key=np.abs, ascending=False, ignore_index=True)}
+    result = {"lr": lr.sort_values("delta_spec", key=np.abs, ascending=False, ignore_index=True)}
     if pathway is not None:
         result["pathway"] = pathway.sort_values(
             "delta_pathway", key=np.abs, ascending=False, ignore_index=True

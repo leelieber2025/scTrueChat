@@ -2,9 +2,15 @@
 
 All notable changes to **scTrueChat** are documented in this file.
 
-## [Unreleased]
+## [0.1.2] - 2026-12-31
+
+### Changed
+- **Default primary score switched to `natmi_spec`** (and `spatial_score = natmi_spec * spatial_weight` in spatial mode) across `communicate`, `aggregate_pathways`, `compare_conditions`, `infer_cascades`, and plotting helpers, backed by 5/5 cross-species benchmark wins without cell-count confounding or rank-amplification noise. `ortho_score` and `scseq_cdf` remain available as output columns and optional `score_col` values.
+- **`infer_cascades` Mode A** now excludes condition-specific (`a_only` / `b_only`) composition artifacts by default (`include_condition_specific=False`).
+- **`pl.spatial_signal`** now accepts `sample_key` and automatically inherits `sample_key` from `adata.uns[key]["params"]`.
 
 ### Added
+- `stc.pl.gene_expression`, `stc.tl.identify_patterns` + `stc.pl.river_plot`, `stc.tl.compare_multi_conditions` + `stc.pl.multi_info_flow`, 3D spatial support in `spatial_network` / `spatial_signal`, and unified `sources`/`targets` subsetting across plots.
 - CellChat plot types in `sctruechat.pl`: `hierarchy_plot`, `chord_gene_plot`, `network_heatmap`, `contribution`, `signaling_roles_network`, `signaling_roles_scatter`, `compare_interactions`, `diff_circle_plot`, `diff_dotplot`, `signaling_changes_scatter`.
 - Conditions with different cell types (CellChat `liftCellChat`): `compare_conditions` adds `composition`, `compare_networks` draws both conditions on one scale and marks missing cell types, `chord_plot` gains `groups`.
 - Tutorials 3 (different cell type compositions) and 4 (spatial, Visium human lymph node).

@@ -47,14 +47,14 @@ def test_spatial_blocks_distant_and_is_scale_invariant():
         ad1000, groupby="ct", resource="sctruechat_human", spatial_key="spatial", spatial_range="auto"
     )
 
-    assert {"spatial_weight", "spatial_ortho_score"}.issubset(lr1.columns)
+    assert {"spatial_weight", "spatial_score"}.issubset(lr1.columns)
 
     # A -> B (co-localized) must strongly beat A -> C (spatially isolated -> weight 0)
     ab = lr1[(lr1["source"] == "A") & (lr1["target"] == "B") & (lr1["ligand"] == "TNF")].iloc[0]
     ac = lr1[(lr1["source"] == "A") & (lr1["target"] == "C") & (lr1["ligand"] == "TNF")].iloc[0]
     assert ab["spatial_weight"] > 0.5
     assert ac["spatial_weight"] == 0.0
-    assert ab["spatial_ortho_score"] > ac["spatial_ortho_score"]
+    assert ab["spatial_score"] > ac["spatial_score"]
 
     # Auto range is strictly invariant to coordinate rescaling (e.g., mm -> um)
     ab_1000 = lr1000[(lr1000["source"] == "A") & (lr1000["target"] == "B") & (lr1000["ligand"] == "TNF")].iloc[0]

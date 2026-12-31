@@ -197,7 +197,7 @@ def diff_dotplot(
     """Side-by-side bubble plot of two conditions (CellChat ``netVisual_bubble(comparison=)``).
 
     Takes the ``"lr"`` table of :func:`sctruechat.tl.compare_conditions` and shows the
-    interactions with the largest ``delta_ortho``. ``direction`` is ``"both"``, ``"up"``
+    interactions with the largest ``delta_spec``. ``direction`` is ``"both"``, ``"up"``
     (higher in B) or ``"down"``. Black rings mark a B vs. A donor-level ``pvalue < 0.05``.
     """
     signs = {"both": 0, "up": 1, "down": -1}
@@ -206,7 +206,7 @@ def diff_dotplot(
     df = get_table(lr_diff, "lr_diff", "")
     colors = get_palette(cell_types(df), palette)
     df = subset(df, pathways=pathways, sources=sources, targets=targets)
-    change = df["delta_ortho"] * signs[direction] if signs[direction] else df["delta_ortho"].abs()
+    change = df["delta_spec"] * signs[direction] if signs[direction] else df["delta_spec"].abs()
     rank = change[change > 0].groupby(df["interaction_name"], observed=True).max().nlargest(top_n)
     if rank.empty:
         raise ValueError(f"No interactions changed in direction={direction!r}.")

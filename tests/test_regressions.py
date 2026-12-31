@@ -197,14 +197,22 @@ def test_data_driven_cascades_need_a_stronger_first_hop():
             "target": ["M", "M", "T"],
             "ligand": ["L1", "L1b", "L2"],
             "pathway_name": ["P1", "P1b", "P2"],
-            "ortho_score": 0.9,
+            "natmi_spec": 0.4,
         }
     )
     diff = lr.assign(
-        delta_ortho=[0.3, -0.3, 0.0], log2fc_ligand=[0.0, 0.0, 2.0], delta_cdf=[0.1, 0.1, -0.1]
+        delta_spec=[0.2, -0.2, 0.0],
+        log2fc_ligand=[0.0, 0.0, 2.0],
+        delta_cdf=[0.1, 0.1, -0.1],
+        composition=["shared", "shared", "shared"],
     )
     paths = stc.tl.infer_cascades(lr, diff_lr=diff)["paths"]
     assert paths[["primary_ligand", "relay_ligand"]].to_numpy().tolist() == [["L1", "L2"]]
+
+    # Condition-specific (b_only) composition edges are excluded by default
+    diff_comp = diff.assign(composition=["b_only", "shared", "shared"])
+    assert stc.tl.infer_cascades(lr, diff_lr=diff_comp)["paths"].empty
+    assert not stc.tl.infer_cascades(lr, diff_lr=diff_comp, include_condition_specific=True)["paths"].empty
 
 
 def test_permutation_pvalues_match_a_direct_computation():

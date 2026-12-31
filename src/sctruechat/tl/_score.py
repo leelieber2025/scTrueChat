@@ -422,7 +422,7 @@ def communicate(
             )
             sw = w_mat[s_i, t_i]
             data["spatial_weight"] = sw
-            data["spatial_ortho_score"] = ortho_score * sw
+            data["spatial_score"] = natmi_spec * sw
 
         records.append(pd.DataFrame(data))
         if n_perms > 0:
@@ -460,7 +460,7 @@ def communicate(
         if effective_bg == "pearson":
             cols.append("pearson_resid")
         if spatial_key is not None:
-            cols.extend(["spatial_weight", "spatial_ortho_score"])
+            cols.extend(["spatial_weight", "spatial_score"])
         if n_perms > 0:
             cols.extend(["pvalue", "fdr"])
         out = pd.DataFrame(columns=cols)
@@ -469,15 +469,11 @@ def communicate(
         if rank_scope == "global":
             col_key = "pearson_resid" if effective_bg == "pearson" else "scseq_cdf"
             out["ortho_score"] = rank_pct(out["natmi_spec"]) * rank_pct(out[col_key])
-            if spatial_key is not None:
-                out["spatial_ortho_score"] = (
-                    out["ortho_score"].to_numpy() * out["spatial_weight"].to_numpy()
-                )
         if n_perms > 0:
             out["fdr"] = false_discovery_control(
                 np.clip(out["pvalue"].to_numpy(dtype=np.float64), 0.0, 1.0), method="bh"
             )
-        sort_col = "spatial_ortho_score" if spatial_key is not None else "ortho_score"
+        sort_col = "spatial_score" if spatial_key is not None else "natmi_spec"
         out = out.sort_values(sort_col, ascending=False).reset_index(drop=True)
 
     if key_added is not None:

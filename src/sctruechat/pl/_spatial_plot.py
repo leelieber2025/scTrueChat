@@ -323,6 +323,7 @@ def spatial_signal(
     groupby: str | None = None,
     score: str = "local",
     spatial_key: str = "spatial",
+    sample_key: str | None = None,
     resource: str | pd.DataFrame = "sctruechat_human",
     layer: str | None = None,
     use_raw: bool = False,
@@ -342,9 +343,12 @@ def spatial_signal(
     """
     if score not in {"local", "sending", "receiving"}:
         raise ValueError(f"Unknown score {score!r}. Choose from 'local', 'sending', 'receiving'.")
+    params = adata.uns.get(key, {}).get("params", {})
+    eff_sample_key = sample_key if sample_key is not None else params.get("sample_key")
     local = spatial_local_scores(
-        adata, interaction, spatial_key=spatial_key, resource=resource, layer=layer,
-        use_raw=use_raw, radius=radius, include_self=include_self,
+        adata, interaction, spatial_key=spatial_key, sample_key=eff_sample_key,
+        resource=resource, layer=layer, use_raw=use_raw, radius=radius,
+        include_self=include_self,
     )  # fmt: skip
     title = interaction.replace("_", " - ", 1).replace("_", "+")
     values = local[f"{score}_score"].to_numpy()

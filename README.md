@@ -126,4 +126,4 @@ Executed notebooks on CellChat's official Human Skin Atopic Dermatitis (`NL` vs.
 
 ## Status
 
-**0.0.1.** Import as `import sctruechat as stc`. Core namespaces: `stc.db`, `stc.tl`, `stc.pl`.
+**0.1.2.** Import as `import sctruechat as stc`. Core namespaces: `stc.db`, `stc.tl`, `stc.pl`.
