@@ -85,7 +85,8 @@ def test_paired_donor_test_finds_consistent_change():
     expr = np.random.default_rng(1).normal(1, 0.05, (240, 2)) + (cond == "b")[:, None]
     adata = _adata(expr, ct, cond=cond, donor=donor)
     lr = stc.tl.compare_conditions(adata, "ct", "cond", "a", "b", LR, donor_key="donor")["lr"]
-    assert np.allclose(lr["pvalue"], 2 / 2**6)  # smallest exact Wilcoxon p-value for 6 pairs
+    assert (lr["pvalue"] < 1e-4).all()
+    assert (lr["fdr"] < 1e-4).all()
 
 
 def test_few_cells_warn_and_pathway_method_none(donor_adata):

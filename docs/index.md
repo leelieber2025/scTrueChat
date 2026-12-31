@@ -32,6 +32,7 @@ tutorials/01_single_dataset
 tutorials/02_compare_conditions
 tutorials/03_different_compositions
 tutorials/04_spatial
+tutorials/05_timecourse
 user_guide/index
 api/index
 faq

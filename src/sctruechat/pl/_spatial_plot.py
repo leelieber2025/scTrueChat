@@ -11,6 +11,7 @@ from matplotlib.patheffects import withStroke
 from scipy.sparse import issparse
 from scipy.spatial import cKDTree
 
+from ..tl._expression import resolve_expression_matrix
 from ..tl._spatial import spatial_local_scores
 from ._data import cell_types, edge_matrix, edge_table, get_table, subset
 from ._network import _arrow, _node_sizes, _weight_legend
@@ -252,6 +253,8 @@ def spatial_feature(
     features: str | list[str],
     *,
     layer: str | None = None,
+    use_raw: bool = False,
+    input: str = "auto",
     spatial_key: str = "spatial",
     spot_size: float | None = None,
     cmap: str | Colormap | None = None,
@@ -262,13 +265,24 @@ def spatial_feature(
     features = [features] if isinstance(features, str) else features
     coords = _coords(adata, spatial_key)
     fig, axes = _tissue_figure(coords, len(features), figsize)
+    gene_feats = [f for f in features if f not in adata.obs]
+    X_expr = var_idx = None
+    if gene_feats:
+        X_expr, var_names, _ = resolve_expression_matrix(
+            adata, layer=layer, use_raw=use_raw, input=input
+        )
+        var_idx = {str(g): i for i, g in enumerate(var_names)}
     for ax, name in zip(axes, features):
         if name in adata.obs:
             values = adata.obs[name].to_numpy(dtype=float)
+            label = "Value"
         else:
-            column = adata[:, name].X if layer is None else adata[:, name].layers[layer]
+            if var_idx is None or name not in var_idx:
+                raise KeyError(f"Feature {name!r} not found in adata.obs or expression var_names.")
+            column = X_expr[:, var_idx[name]]
             values = np.asarray(column.toarray() if issparse(column) else column, float).ravel()
-        _draw_values(ax, coords, values, cmap, "Expression" if name in adata.var_names else "Value")
+            label = "Expression"
+        _draw_values(ax, coords, values, cmap, label)
         _format_tissue(ax, coords, invert_y, name)
     for ax in axes:
         _fit_spots(ax, coords, spot_size)
@@ -284,6 +298,7 @@ def spatial_coexpression(
     resource: str | pd.DataFrame = "sctruechat_human",
     layer: str | None = None,
     use_raw: bool = False,
+    input: str = "auto",
     spatial_key: str = "spatial",
     spot_size: float | None = None,
     invert_y: bool = True,
@@ -297,7 +312,7 @@ def spatial_coexpression(
     """
     local = spatial_local_scores(
         adata, interaction, spatial_key=spatial_key, resource=resource, layer=layer,
-        use_raw=use_raw, use_cofactors=False,
+        use_raw=use_raw, input=input, use_cofactors=False,
     )  # fmt: skip
     lig, rec = local["ligand_expr"] > cutoff, local["receptor_expr"] > cutoff
     code = (lig + 2 * rec).to_numpy()
@@ -327,6 +342,7 @@ def spatial_signal(
     resource: str | pd.DataFrame = "sctruechat_human",
     layer: str | None = None,
     use_raw: bool = False,
+    input: str = "auto",
     radius: float | None = None,
     include_self: bool = False,
     spot_size: float | None = None,
@@ -347,7 +363,7 @@ def spatial_signal(
     eff_sample_key = sample_key if sample_key is not None else params.get("sample_key")
     local = spatial_local_scores(
         adata, interaction, spatial_key=spatial_key, sample_key=eff_sample_key,
-        resource=resource, layer=layer, use_raw=use_raw, radius=radius,
+        resource=resource, layer=layer, use_raw=use_raw, input=input, radius=radius,
         include_self=include_self,
     )  # fmt: skip
     title = interaction.replace("_", " - ", 1).replace("_", "+")

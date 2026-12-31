@@ -40,4 +40,8 @@ panels, margins, or a polar layout return the `Figure`.
    spatial_feature
    spatial_network
    spatial_signal
+   timepoint_diff_heatmap
+   pathway_trajectory
+   cluster_trajectory
+   timepoint_diff_network
 ```

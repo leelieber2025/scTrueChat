@@ -12,15 +12,17 @@ from ..db import load_cofactors, load_resource
 from ..db._resource import _infer_species
 from ._diff import _subsampled_means
 from ._expression import (
-    cofactor_factor as _cofactor_factor,
-)
-from ._expression import (
+    adaptive_min_cells,
+    global_subunit_expr_ok,
     lr_expression,
     rank_pct,
     resolve_expression_matrix,
     round_significant,
     v3b_side_ref,
     v3b_side_score,
+)
+from ._expression import (
+    cofactor_factor as _cofactor_factor,
 )
 from ._pathway import aggregate_pathways
 from ._score import _compute_group_stats
@@ -180,10 +182,15 @@ def compare_multi_conditions(
     src_idx = np.repeat(np.arange(n_ct), n_ct)
     tgt_idx = np.tile(np.arange(n_ct), n_ct)
 
+    glob_n_by_gene = np.rint((props * sizes[:, :, None]).sum(axis=(0, 1)))
+    ct_min_expr = adaptive_min_cells(sizes.sum(axis=0), min_expr_cells)
+
     per_cond_records: dict[str, list[pd.DataFrame]] = {c: [] for c in cond_list}
     for i, row in enumerate(valid_rows):
         l_ids = [gene_to_idx[g] for g in row.ligand_subunits]
         r_ids = [gene_to_idx[g] for g in row.receptor_subunits]
+        if not global_subunit_expr_ok(glob_n_by_gene, l_ids, r_ids, min_expr_cells):
+            continue
         if cofactors:
             cf_l_pool = _cofactor_factor(
                 means_pool, gene_to_idx, cofactors, row.agonist, row.antagonist
@@ -213,8 +220,8 @@ def compare_multi_conditions(
         seen = (l_spec[:, 0][:, src_idx] > 0) & (r_spec[:, 0][:, tgt_idx] > 0)
         keep_any = (
             (present & seen & (lp >= expr_prop) & (rp >= expr_prop)).any(axis=0)
-            & (l_n_pool >= min_expr_cells)
-            & (r_n_pool >= min_expr_cells)
+            & (l_n_pool >= ct_min_expr[src_idx])
+            & (r_n_pool >= ct_min_expr[tgt_idx])
         )
         if not keep_any.any():
             continue

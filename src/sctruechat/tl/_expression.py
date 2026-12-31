@@ -96,7 +96,7 @@ def resolve_expression_matrix(
                     UserWarning,
                     stacklevel=3,
                 )
-            elif adata.n_vars < 5000 and adata.raw is None and vmax_c > 15.0:
+            elif adata.n_vars < 5000 and adata.raw is None and vmax_c >= 2.0:
                 warnings.warn(
                     f"Normalizing adata.layers['counts'] across only {adata.n_vars} genes; "
                     "if adata was subsetted (e.g. to HVGs), library sizes may be distorted. "
@@ -145,7 +145,7 @@ def resolve_expression_matrix(
         return X, var_names, f"{source}_log_normalized"
 
     # input == "auto"
-    if is_int and (vmax > 15.0 or max_row_sum > 50.0):
+    if is_int and (vmax >= 2.0 or max_row_sum > 10.0):
         logger.info(
             "Detected raw integer counts in %s (max=%.0f, max_row_sum=%.0f); "
             "applying CP10k + log1p normalization.",
@@ -225,6 +225,36 @@ def _soft_gmean(x: np.ndarray, eps: float) -> np.ndarray:
     return np.where(any_pos, np.maximum(gm, 0.0), 0.0)
 
 
+def adaptive_min_cells(ct_sizes: np.ndarray, min_expr_cells: int) -> np.ndarray:
+    """Per-cluster expressing-cell threshold that scales down for small clusters.
+
+    For large clusters returns ``min_expr_cells`` (default 5); for small clusters
+    scales as ``max(2, ceil(0.05 * n_c))`` capped at ``min_expr_cells`` so 10%-expressed
+    receptors in 20–50 cell clusters are preserved while single-cell noise is rejected.
+    """
+    if min_expr_cells <= 0:
+        return np.zeros_like(ct_sizes, dtype=np.float64)
+    return np.minimum(
+        float(min_expr_cells),
+        np.maximum(2.0, np.ceil(0.05 * np.asarray(ct_sizes, dtype=np.float64))),
+    )
+
+
+def global_subunit_expr_ok(
+    n_expr_by_gene: np.ndarray,
+    l_ids: list[int],
+    r_ids: list[int],
+    min_expr_cells: int,
+) -> bool:
+    """Return True iff every ligand and receptor subunit has >= min_expr_cells cells globally."""
+    if min_expr_cells <= 0:
+        return True
+    return bool(
+        (n_expr_by_gene[l_ids] >= min_expr_cells).all()
+        and (n_expr_by_gene[r_ids] >= min_expr_cells).all()
+    )
+
+
 def v3b_side_ref(
     means: np.ndarray,
     ids: list[int],
@@ -233,15 +263,19 @@ def v3b_side_ref(
 ) -> tuple[np.ndarray, float, np.ndarray]:
     """Compute V3b reference ``(col_sum, row_sum, side_score)`` on ``(n_ct, n_genes)``.
 
-    If any required subunit is completely unexpressed across all cell types
-    (``col_sum == 0``), returns strictly zero scores.
+    Returns strictly zero scores if any required subunit is globally unexpressed
+    (``col_sum == 0``) or if a multi-subunit complex is never co-expressed in
+    any cell type.
     """
     n_ct = means.shape[0]
     if eps is None:
         eps = 0.01 / n_ct
-    sq = np.sqrt(np.maximum(means[:, ids], 0.0))
+    sub = np.maximum(means[:, ids], 0.0)
+    sq = np.sqrt(sub)
     col_sum = sq.sum(axis=0)
     if (col_sum <= 0).any():
+        return col_sum, 0.0, np.zeros(n_ct, dtype=np.float64)
+    if len(ids) > 1 and not (sub > 0).all(axis=1).any():
         return col_sum, 0.0, np.zeros(n_ct, dtype=np.float64)
     spec_sqrt = sq / col_sum
     score = _soft_gmean(spec_sqrt, eps) * cf

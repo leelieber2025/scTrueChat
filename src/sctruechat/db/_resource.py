@@ -196,6 +196,7 @@ def load_resource(
     out = (
         out[out["ligand_subunits"].map(len).gt(0) & out["receptor_subunits"].map(len).gt(0)]
         .drop_duplicates(subset=["interaction_name"])
+        .drop_duplicates(subset=["ligand_subunits", "receptor_subunits", "pathway_name"])
         .reset_index(drop=True)
     )
     inferred_sp = _infer_species(resource) or (

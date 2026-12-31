@@ -136,8 +136,9 @@ def _bubble(
         for v in (0.25, 0.5, 0.75, 1.0)
     ]
     if sig.any():
+        sig_label = "FDR < 0.05" if "fdr" in df else "p < 0.05"
         handles.append(
-            Line2D([], [], ls="", marker="o", mfc="white", mec="black", ms=8, label="p < 0.05")
+            Line2D([], [], ls="", marker="o", mfc="white", mec="black", ms=8, label=sig_label)
         )
     fig.legend(
         handles=handles, title="Strength", alignment="left", loc="upper left",
@@ -218,7 +219,7 @@ def diff_dotplot(
     df = df[df["interaction_name"].isin(rank.index)]
 
     keep = ["source", "target", "interaction_name", "pathway_name"]
-    keep += [c for c in ("pvalue",) if c in df]
+    keep += [c for c in ("fdr", "pvalue") if c in df]
     long = pd.concat(
         [
             df[keep].assign(

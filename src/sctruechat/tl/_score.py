@@ -14,8 +14,10 @@ from ..db import load_cofactors, load_resource
 from ..db._resource import _infer_species
 from ._denoise import denoise_lr_means
 from ._expression import (
+    adaptive_min_cells,
     aggregate_complex,
     cofactor_factor,
+    global_subunit_expr_ok,
     lr_expression,
     rank_pct,
     resolve_expression_matrix,
@@ -380,6 +382,9 @@ def communicate(
     obs_for_perms: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
     kept_rows = []
 
+    glob_n_by_gene = np.rint((gene_props * ct_n_cells[:, None]).sum(axis=0))
+    ct_min_expr = adaptive_min_cells(ct_n_cells, min_expr_cells)
+
     for row in valid_rows:
         l_ids = [gene_to_idx[g] for g in row.ligand_subunits]
         r_ids = [gene_to_idx[g] for g in row.receptor_subunits]
@@ -398,12 +403,7 @@ def communicate(
             r_cf = 1.0
         l_prop = gene_props[:, l_ids].min(axis=1)
         r_prop = gene_props[:, r_ids].min(axis=1)
-        # Require every subunit to be detected in >= min_expr_cells cells globally (eliminates
-        # single-cell noise spikes), and each side to have >= min_expr_cells expressing cells
-        # in the source/target cell type (preserving single-subunit dropout rescue in V3b).
-        l_glob_n = np.rint((gene_props[:, l_ids] * ct_n_cells[:, None]).sum(axis=0))
-        r_glob_n = np.rint((gene_props[:, r_ids] * ct_n_cells[:, None]).sum(axis=0))
-        if (l_glob_n < min_expr_cells).any() or (r_glob_n < min_expr_cells).any():
+        if not global_subunit_expr_ok(glob_n_by_gene, l_ids, r_ids, min_expr_cells):
             continue
         l_n_expr = np.rint(gene_props[:, l_ids].max(axis=1) * ct_n_cells)
         r_n_expr = np.rint(gene_props[:, r_ids].max(axis=1) * ct_n_cells)
@@ -419,8 +419,8 @@ def communicate(
         pass_mask = (
             (l_prop[src_idx] >= expr_prop)
             & (r_prop[tgt_idx] >= expr_prop)
-            & (l_n_expr[src_idx] >= min_expr_cells)
-            & (r_n_expr[tgt_idx] >= min_expr_cells)
+            & (l_n_expr[src_idx] >= ct_min_expr[src_idx])
+            & (r_n_expr[tgt_idx] >= ct_min_expr[tgt_idx])
         )
         if expr_prop == 0.0:
             pass_mask &= (l_spec[src_idx] > 0) & (r_spec[tgt_idx] > 0)

@@ -6,13 +6,15 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
-from scipy.stats import false_discovery_control, mannwhitneyu, norm, ttest_rel, wilcoxon
+from scipy.stats import false_discovery_control, norm, ttest_ind, ttest_rel
 
 from ..db import load_cofactors, load_resource
 from ..db._resource import _infer_species
 from ._downstream import compute_differential_downstream
 from ._expression import (
+    adaptive_min_cells,
     cofactor_factor,
+    global_subunit_expr_ok,
     lr_expression,
     resolve_expression_matrix,
     round_significant,
@@ -45,24 +47,15 @@ def _percentile_in(reference: np.ndarray, *values: np.ndarray) -> list[np.ndarra
 
 
 def _donor_test(a: np.ndarray, b: np.ndarray, paired: bool) -> np.ndarray:
-    """Row-wise p-values; columns are donors that all have the cell types of these rows."""
-    pvals = np.ones(len(a))
+    """Row-wise p-values across donors using paired or Welch t-test on log1p scores."""
+    pvals = np.ones(len(a), dtype=np.float64)
     changed = ~np.isclose(a, b).all(axis=1) if paired else np.ptp(np.hstack([a, b]), axis=1) > 1e-12
+    if not changed.any():
+        return pvals
     if paired:
-        special = np.isclose(a, b).any(axis=1)
+        pvals[changed] = ttest_rel(b[changed], a[changed], axis=1).pvalue
     else:
-        merged = np.sort(np.hstack([a, b]), axis=1)
-        special = (np.diff(merged, axis=1) == 0).any(axis=1)
-    # Rows with ties are tested apart because they rule out the exact null distribution
-    for rows in (changed & special, changed & ~special):
-        if not rows.any():
-            continue
-        if not paired:
-            pvals[rows] = mannwhitneyu(b[rows], a[rows], axis=1).pvalue
-        elif a.shape[1] >= 6:
-            pvals[rows] = wilcoxon(b[rows] - a[rows], axis=1).pvalue
-        else:
-            pvals[rows] = ttest_rel(b[rows], a[rows], axis=1).pvalue
+        pvals[changed] = ttest_ind(b[changed], a[changed], axis=1, equal_var=False).pvalue
     return np.nan_to_num(pvals, nan=1.0)
 
 
@@ -76,6 +69,13 @@ def _add_donor_stats(
     values = np.log1p(values)
     shared = sorted(set(donors_a) & set(donors_b))
     paired = len(shared) >= 3
+    if not paired and min(len(donors_a), len(donors_b)) < 4:
+        warnings.warn(
+            f"Only {len(donors_a)} vs {len(donors_b)} unpaired donors; statistical power after "
+            "multiple-testing correction is limited.",
+            UserWarning,
+            stacklevel=3,
+        )
     cols_a = [donors_a.index(d) for d in shared] if paired else list(range(len(donors_a)))
     cols_b = [donors_b.index(d) for d in shared] if paired else list(range(len(donors_b)))
     a, b = values[:, cols_a], values[:, [len(donors_a) + i for i in cols_b]]
@@ -265,10 +265,16 @@ def compare_conditions(
     names = np.array(cell_types, dtype=object)
     all_s, all_t = np.repeat(np.arange(n_ct), n_ct), np.tile(np.arange(n_ct), n_ct)
     eps = 1.0 / n_equal  # detection limit
+    n_mat = np.asarray(sizes, dtype=np.float64)
+    glob_n_by_gene = np.rint((props * n_mat[:, :, None]).sum(axis=(0, 1)))
+    ct_min_expr = adaptive_min_cells(n_mat.sum(axis=0), min_expr_cells)
+
     records, row_ids = [], []
     for i, row in enumerate(rows):
         l_ids = [gene_to_idx[g] for g in row.ligand_subunits]
         r_ids = [gene_to_idx[g] for g in row.receptor_subunits]
+        if not global_subunit_expr_ok(glob_n_by_gene, l_ids, r_ids, min_expr_cells):
+            continue
         if cofactors:
             cf_l_pool = cofactor_factor(
                 means_pool, gene_to_idx, cofactors, row.agonist, row.antagonist
@@ -292,14 +298,13 @@ def compare_conditions(
 
         lp = props[:, :, l_ids].min(axis=2)[:, all_s]
         rp = props[:, :, r_ids].min(axis=2)[:, all_t]
-        n_mat = np.asarray(sizes, dtype=np.float64)
         l_n_pool = np.rint(props[:, :, l_ids].max(axis=2) * n_mat).sum(axis=0)[all_s]
         r_n_pool = np.rint(props[:, :, r_ids].max(axis=2) * n_mat).sum(axis=0)[all_t]
         seen = (l_spec[:, 0][:, all_s] > 0) & (r_spec[:, 0][:, all_t] > 0)
         keep = (
             (seen & (lp >= expr_prop) & (rp >= expr_prop)).any(axis=0)
-            & (l_n_pool >= min_expr_cells)
-            & (r_n_pool >= min_expr_cells)
+            & (l_n_pool >= ct_min_expr[all_s])
+            & (r_n_pool >= ct_min_expr[all_t])
         )
         if not keep.any():
             continue
@@ -414,6 +419,15 @@ def compare_conditions(
             "target", "pathway_name", "downstream_score", "downstream_pvalue", "downstream_fdr",
         ]
         if not ds_df.empty:
+            donor_tested = bool(ds_df.attrs.get("donor_tested", False))
+            if not donor_tested:
+                warnings.warn(
+                    "Downstream activity was estimated without donor-level replicates; "
+                    "capping evidence_tier at 'suggestive' (pass donor_key for 'supported').",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            pos_tier = "supported" if donor_tested else "suggestive"
             for tbl_key, delta_col in (("lr", "delta_spec"), ("pathway", "delta_pathway")):
                 if tbl_key not in result:
                     continue
@@ -426,7 +440,7 @@ def compare_conditions(
                 has_up = tbl[delta_col].abs() > 0
                 tbl["evidence_tier"] = np.select(
                     [~has_ds, sig_ds & same_dir, sig_ds & (~same_dir | ~has_up), has_up],
-                    ["unmapped", "supported", "downstream_only", "receptor_only"],
+                    ["unmapped", pos_tier, "downstream_only", "receptor_only"],
                     default="none",
                 )
                 result[tbl_key] = tbl

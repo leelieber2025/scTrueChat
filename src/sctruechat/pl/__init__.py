@@ -21,12 +21,19 @@ from ._spatial_plot import (
     spatial_signal,
 )
 from ._style import save_fig, set_style
+from ._timecourse_plot import (
+    cluster_trajectory,
+    pathway_trajectory,
+    timepoint_diff_heatmap,
+    timepoint_diff_network,
+)
 
 __all__ = [
     "cascade_sankey",
     "chord_gene_plot",
     "chord_plot",
     "circle_plot",
+    "cluster_trajectory",
     "compare_interactions",
     "compare_networks",
     "contribution",
@@ -39,6 +46,7 @@ __all__ = [
     "info_flow",
     "multi_info_flow",
     "network_heatmap",
+    "pathway_trajectory",
     "pattern_dotplot",
     "rank_similarity",
     "rewiring_scatter",
@@ -54,4 +62,6 @@ __all__ = [
     "spatial_feature",
     "spatial_network",
     "spatial_signal",
+    "timepoint_diff_heatmap",
+    "timepoint_diff_network",
 ]

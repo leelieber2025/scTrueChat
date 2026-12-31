@@ -6,14 +6,14 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
-from scipy.stats import false_discovery_control, mannwhitneyu, ttest_rel, wilcoxon
+from scipy.stats import false_discovery_control, ttest_ind, ttest_rel
 
 from ._expression import resolve_expression_matrix
 
 # Curated mapping from PROGENy (14 pathways) to CellChatDB pathway_name(s)
 PROGENY_TO_PATHWAYS: dict[str, tuple[str, ...]] = {
-    "EGFR": ("EGF", "ERBB", "NRG"),
-    "Estrogen": ("ESTROGEN",),
+    "EGFR": ("EGF", "NRG"),
+    "Estrogen": ("Estradiol",),
     "Hypoxia": ("VEGF", "ANGPT", "ANGPTL"),
     "JAK-STAT": ("IFN-I", "IFN-II", "IFN-III", "IL2", "IL4", "IL6", "IL10", "IL12", "IL35", "CSF", "CSF3", "EPO", "GH", "PRL", "LEP", "LIFR", "OSM"),
     "MAPK": ("FGF", "EGF", "PDGF", "VEGF", "IGF", "NGF", "NT", "KIT", "FLT3", "CSF"),
@@ -24,7 +24,7 @@ PROGENY_TO_PATHWAYS: dict[str, tuple[str, ...]] = {
     "Trail": ("TRAIL", "FASLG", "TNF"),
     "VEGF": ("VEGF",),
     "WNT": ("WNT", "ncWNT"),
-    "Androgen": ("ANDROGEN",),
+    "Androgen": ("Testosterone", "Androstenedione", "Androsterone"),
     "p53": ("FASLG", "TRAIL"),
 }
 
@@ -216,12 +216,7 @@ def compute_differential_downstream(
                     pvals = np.ones(va.shape[1])
                     for j in range(va.shape[1]):
                         if np.ptp(vb[:, j] - va[:, j]) > 1e-12:
-                            res = (
-                                wilcoxon(vb[:, j] - va[:, j])
-                                if len(shared_d) >= 6
-                                else ttest_rel(vb[:, j], va[:, j])
-                            )
-                            pvals[j] = float(res.pvalue)
+                            pvals[j] = float(ttest_rel(vb[:, j], va[:, j]).pvalue)
                     tidy_parts.append(
                         pd.DataFrame(
                             {
@@ -239,7 +234,7 @@ def compute_differential_downstream(
                     pvals = np.ones(va.shape[1])
                     for j in range(va.shape[1]):
                         if np.ptp(np.concatenate([va[:, j], vb[:, j]])) > 1e-12:
-                            pvals[j] = float(mannwhitneyu(vb[:, j], va[:, j]).pvalue)
+                            pvals[j] = float(ttest_ind(vb[:, j], va[:, j], equal_var=False).pvalue)
                     tidy_parts.append(
                         pd.DataFrame(
                             {
@@ -302,4 +297,5 @@ def compute_differential_downstream(
         .drop_duplicates(subset=["target", "pathway_name"])
         .reset_index(drop=True)
     )
+    out.attrs["donor_tested"] = bool(tidy_parts)
     return out
