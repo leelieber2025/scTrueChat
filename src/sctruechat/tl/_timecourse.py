@@ -273,12 +273,42 @@ def _compute_donor_stats_fast(
     n_d = len(donor_keys)
     flat_d = d_means.reshape(-1, len(genes_sorted))
 
-    # Map each pathway to its (source_idx, target_idx) shared pairs per timepoint
+    # Determine donor-testable cell types per timepoint (>= 2 Control & >= 2 Treated donors)
+    # so one rare cell type never wipes out p-values and cluster SEMs for all other cell types.
+    testable_cts_by_tp: dict[str, set[str]] = {}
+    for tp in timepoints:
+        sh = shared_cts_by_tp.get(tp, set())
+        idx_c = [i for i, (t, g, _) in enumerate(donor_keys) if t == tp and g == control]
+        idx_t = [i for i, (t, g, _) in enumerate(donor_keys) if t == tp and g == treated]
+        ok_cts: set[str] = set()
+        dropped_cts: list[str] = []
+        for ct in sorted(sh):
+            ci = ct_to_i[ct]
+            nc = int(d_pres[idx_c, ci].sum()) if idx_c else 0
+            nt = int(d_pres[idx_t, ci].sum()) if idx_t else 0
+            if nc >= 2 and nt >= 2:
+                ok_cts.add(ct)
+            else:
+                dropped_cts.append(ct)
+        if dropped_cts:
+            warnings.warn(
+                f"Timepoint {tp!r}: excluding rare cell type(s) {dropped_cts} from donor-level "
+                "pathway tests and cluster SEMs (fewer than 2 donors per arm with >= min_cells).",
+                UserWarning,
+                stacklevel=3,
+            )
+        testable_cts_by_tp[tp] = ok_cts
+
+    # Map each pathway to its donor-testable shared (source_idx, target_idx) pairs per timepoint
     pw_shared_edges: dict[tuple[str, str], np.ndarray] = {}
     pw_shared_cts: dict[tuple[str, str], np.ndarray] = {}
     shared_lr = lr_df.loc[lr_df["composition"] == "shared"]
     for (tp, pw), grp_df in shared_lr.groupby(["timepoint", "pathway_name"], observed=True):
-        pairs = grp_df[["source", "target"]].drop_duplicates()
+        ok_cts = testable_cts_by_tp.get(tp, set())
+        grp_ok = grp_df.loc[grp_df["source"].isin(ok_cts) & grp_df["target"].isin(ok_cts)]
+        if grp_ok.empty:
+            continue
+        pairs = grp_ok[["source", "target"]].drop_duplicates()
         s_arr = pairs["source"].map(ct_to_i).to_numpy(dtype=np.int64)
         t_arr_i = pairs["target"].map(ct_to_i).to_numpy(dtype=np.int64)
         pw_shared_edges[(tp, pw)] = np.column_stack([s_arr, t_arr_i])
@@ -337,11 +367,11 @@ def _compute_donor_stats_fast(
     if use_noisy:
         pw_edge_mat = 1.0 - pw_edge_mat
 
-    # Extract per-donor pathway totals strictly over shared cell pairs; missing cell type -> NaN
+    # Extract per-donor pathway totals strictly over donor-testable shared cell pairs
     pw_d_rows = []
     cl_d_rows = []
     for d_i, (tp, grp, donor) in enumerate(donor_keys):
-        sh_cts = sorted(shared_cts_by_tp.get(tp, set()))
+        sh_cts = sorted(testable_cts_by_tp.get(tp, set()))
         sh_idx = np.array([ct_to_i[c] for c in sh_cts], dtype=np.int64)
         for p_idx, pw in enumerate(pw_names):
             edges = pw_shared_edges.get((tp, pw))

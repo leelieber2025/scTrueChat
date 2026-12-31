@@ -324,3 +324,33 @@ def test_timecourse_missing_celltype_and_small_donor_and_empty_tp():
     assert "pvalue" in res_pr["pathway_summary"].columns
     assert "interaction_pvalue" in res_pr["pathway_summary"].columns
 
+    # [15] Rare cell type in 2 of 3 donors must warn & still test remaining cell types
+    ord_rare = adata.obs.groupby(["timepoint", "group", "donor", "cell_type"]).cumcount()
+    rare_mask = (
+        (adata.obs["cell_type"] == "Fibro")
+        & (~adata.obs["donor"].eq("D3"))
+        & (ord_rare >= 3)
+    )
+    with pytest.warns(UserWarning, match="excluding rare cell type"):
+        res_rare = stc.tl.compare_timecourse(
+            adata[~rare_mask].copy(),
+            groupby="cell_type",
+            time_key="timepoint",
+            group_key="group",
+            control="Ctrl",
+            treated="Treated",
+            timepoints=["t0", "t1", "t2"],
+            donor_key="donor",
+            input="lognorm",
+            n_draws=2,
+        )
+    assert res_rare["pathway_summary"]["pvalue"].notna().sum() >= 3
+
+    # [16] timepoint_diff_network heatmap masks absent cell types instead of plotting fake drops
+    fig_hm = stc.pl.timepoint_diff_network(res_asym, kind="heatmap")
+    arr_t1 = fig_hm.axes[1].collections[0].get_array().reshape(3, 3)
+    fibro_idx = res_asym["meta"]["cell_types"].index("Fibro")
+    assert np.ma.getmaskarray(arr_t1[fibro_idx, :]).all()
+    plt.close(fig_hm)
+
+

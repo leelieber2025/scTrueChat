@@ -84,12 +84,14 @@ def timepoint_diff_heatmap(
 
     if pathway is not None:
         pw_df = res["pathway"]
+        if "composition" in pw_df.columns:
+            pw_df = pw_df.loc[pw_df["composition"] == "shared"]
         sub = pw_df.loc[pw_df["pathway_name"] == pathway].copy()
         if sub.empty:
-            raise ValueError(f"Pathway {pathway!r} not found in timecourse results.")
+            raise ValueError(f"Pathway {pathway!r} not found in shared timecourse results.")
         sub["edge"] = sub["source"].astype(str) + " → " + sub["target"].astype(str)
         mat = sub.pivot_table(
-            index="edge", columns="timepoint", values=metric, aggfunc="sum", fill_value=0.0
+            index="edge", columns="timepoint", values=metric, aggfunc="sum"
         )
         title = f"{pathway}: {treated} vs. {control}"
         ylabel = "Sender → Receiver"
@@ -150,16 +152,16 @@ def timepoint_diff_heatmap(
         title = f"Pathway dynamics ({treated} − {control})"
         ylabel = "Pathway"
 
-    mat = mat.reindex(columns=timepoints, fill_value=0.0)
+    mat = mat.reindex(columns=timepoints)
     # Keep top_n rows by max absolute delta across timepoints
-    max_abs = mat.abs().max(axis=1)
+    max_abs = mat.abs().max(axis=1).fillna(0.0)
     mat = mat.loc[max_abs > 0]
     if mat.empty:
         raise ValueError("No non-zero differential signal to plot.")
     if top_n is not None and len(mat) > top_n:
         keep = max_abs.loc[mat.index].nlargest(top_n).index
         mat = mat.loc[keep]
-    mat = _order_rows(mat, order_by=order_by)
+    mat = _order_rows(mat.fillna(0.0), order_by=order_by).where(mat.reindex(index=_order_rows(mat.fillna(0.0), order_by=order_by).index).notna())
     if sig_mat is not None:
         sig_mat = sig_mat.reindex(index=mat.index, columns=timepoints)
 
@@ -179,11 +181,14 @@ def timepoint_diff_heatmap(
     fig = plt.figure(figsize=figsize)
     ax = fig.add_axes((left / fw, bottom / fh, w / fw, h / fh))
     vals = mat.to_numpy(dtype=float)
-    vmax = float(np.abs(vals).max()) or 1.0
+    vmax = float(np.nanmax(np.abs(vals))) if np.isfinite(vals).any() else 1.0
+    vmax = vmax or 1.0
     norm = Normalize(-vmax, vmax)
+    cmap_obj = plt.get_cmap(cmap or current_style().diff).copy()
+    cmap_obj.set_bad("#EDEDED")
     mesh = ax.pcolormesh(
-        vals,
-        cmap=cmap or current_style().diff,
+        np.ma.masked_invalid(vals),
+        cmap=cmap_obj,
         norm=norm,
         edgecolors="white",
         linewidth=0.6,
@@ -272,6 +277,8 @@ def pathway_trajectory(
 
     if use_edge_filter:
         df = res["pathway"].copy()
+        if "composition" in df.columns:
+            df = df.loc[df["composition"] == "shared"]
         if cluster is not None:
             if role == "outgoing":
                 df = df.loc[df["source"] == cluster]
@@ -331,7 +338,7 @@ def pathway_trajectory(
         ax.axhline(0.0, color=MUTED, lw=0.8, ls="--", zorder=1)
         for pw in pw_list:
             sub = pw_df.loc[pw_df["pathway_name"] == pw].set_index("timepoint").reindex(timepoints)
-            y = sub["delta_score"].fillna(0.0).to_numpy(dtype=float)
+            y = sub["delta_score"].to_numpy(dtype=float)
             ax.plot(x, y, "-o", lw=1.8, ms=4.5, color=colors[pw], label=pw)
         ax.set_xticks(x, timepoints)
         ax.set_xlabel("Timepoint")
@@ -356,8 +363,8 @@ def pathway_trajectory(
     for ax, pw in zip(axes_flat, pw_list):
         sub = pw_df.loc[pw_df["pathway_name"] == pw].set_index("timepoint").reindex(timepoints)
         if mode == "groups":
-            yc = sub["score_control"].fillna(0.0).to_numpy(dtype=float)
-            yt = sub["score_treated"].fillna(0.0).to_numpy(dtype=float)
+            yc = sub["score_control"].to_numpy(dtype=float)
+            yt = sub["score_treated"].to_numpy(dtype=float)
             ax.plot(x, yc, "--o", lw=1.5, ms=4.0, color=cond_colors[0], label=control)
             ax.plot(x, yt, "-o", lw=1.8, ms=4.5, color=cond_colors[1], label=treated)
             if has_sem:
@@ -367,11 +374,11 @@ def pathway_trajectory(
                 ax.fill_between(x, np.maximum(yt - st, 0.0), yt + st, color=cond_colors[1], alpha=0.18)
             ax.set_ylabel("Pathway score")
         else:
-            yd = sub["delta_score"].fillna(0.0).to_numpy(dtype=float)
+            yd = sub["delta_score"].to_numpy(dtype=float)
             ax.axhline(0.0, color=MUTED, lw=0.8, ls="--", zorder=1)
             ax.plot(x, yd, "-o", lw=1.8, ms=4.5, color=cond_colors[1])
-            ax.fill_between(x, 0.0, yd, where=yd >= 0, color=cond_colors[1], alpha=0.15, interpolate=True)
-            ax.fill_between(x, 0.0, yd, where=yd < 0, color=cond_colors[0], alpha=0.15, interpolate=True)
+            ax.fill_between(x, 0.0, yd, where=np.isfinite(yd) & (yd >= 0), color=cond_colors[1], alpha=0.15, interpolate=True)
+            ax.fill_between(x, 0.0, yd, where=np.isfinite(yd) & (yd < 0), color=cond_colors[0], alpha=0.15, interpolate=True)
             ax.set_ylabel(f"Δ ({treated} − {control})")
         ax.set_xticks(x, timepoints)
         ax.set_title(pw, fontsize=9)
@@ -550,11 +557,20 @@ def timepoint_diff_network(
         raise ValueError(f"Unknown kind {kind!r}. Choose from 'circle', 'heatmap'.")
 
     timepoints, control, treated, cells = _check_timecourse(res)
-    df = res["pathway"].copy()
+    df_all = res["pathway"].copy()
+    absent_by_tp: dict[str, set[str]] = {tp: set() for tp in timepoints}
+    if "composition" in df_all.columns:
+        for tp in timepoints:
+            sub_sh = df_all.loc[(df_all["timepoint"] == tp) & (df_all["composition"] == "shared")]
+            sh_cts = set(sub_sh["source"]).union(sub_sh["target"])
+            absent_by_tp[tp] = set(cells) - sh_cts
+        df = df_all.loc[df_all["composition"] == "shared"].copy()
+    else:
+        df = df_all
     if pathway is not None:
         df = df.loc[df["pathway_name"] == pathway]
         if df.empty:
-            raise ValueError(f"Pathway {pathway!r} not found in timecourse results.")
+            raise ValueError(f"Pathway {pathway!r} not found in shared timecourse results.")
     if cluster is not None:
         df = df.loc[(df["source"] == cluster) | (df["target"] == cluster)]
     if sources is not None:
@@ -575,6 +591,8 @@ def timepoint_diff_network(
     if kind == "heatmap":
         vmax = max((float(m.abs().to_numpy().max()) for m in mats.values()), default=0.0) or 1.0
         norm = Normalize(-vmax, vmax)
+        cmap_obj = plt.get_cmap(cmap or current_style().diff).copy()
+        cmap_obj.set_bad("#EDEDED")
         cell_sz = max(2.2, 0.32 * len(cells) + 0.9)
         fig, axes = plt.subplots(
             1, n_tp, figsize=figsize or (cell_sz * n_tp + 1.0, cell_sz + 0.7), squeeze=False
@@ -582,10 +600,17 @@ def timepoint_diff_network(
         axes_row = axes[0]
         mesh = None
         for idx, (ax, tp) in enumerate(zip(axes_row, timepoints)):
-            vals = mats[tp].to_numpy(dtype=float)
+            vals = mats[tp].to_numpy(dtype=float).copy()
+            abs_cts = absent_by_tp[tp]
+            if abs_cts:
+                for c_i, c in enumerate(cells):
+                    if c in abs_cts:
+                        vals[c_i, :] = np.nan
+                        vals[:, c_i] = np.nan
+            masked = np.ma.masked_where(np.isnan(vals) | (vals == 0.0), vals)
             mesh = ax.pcolormesh(
-                np.ma.masked_equal(vals, 0.0),
-                cmap=cmap or current_style().diff,
+                masked,
+                cmap=cmap_obj,
                 norm=norm,
                 edgecolors="white",
                 linewidth=0.5,
@@ -651,6 +676,7 @@ def timepoint_diff_network(
             else None,
             max_w=max_w,
             max_strength=max_strength,
+            absent=frozenset(absent_by_tp[tp]),
         )
         if e.empty:
             ax.text(
