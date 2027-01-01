@@ -77,7 +77,3 @@ Cite all versions using the [Zenodo DOI](https://doi.org/10.5281/zenodo.25843082
 ## Author
 
 **Zhao Li (李钊)** · [leelieber@gmail.com](mailto:leelieber@gmail.com)
-
-## Contributors
-
-- [happyman88](https://github.com/happyman88)
