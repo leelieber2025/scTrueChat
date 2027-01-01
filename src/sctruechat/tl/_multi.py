@@ -262,6 +262,8 @@ def compare_multi_conditions(
         pooled_spec = np.concatenate([sl[5] for sl in row_slices])
         pooled_cdf = np.concatenate([sl[6] for sl in row_slices])
         pooled_ortho = rank_pct(pooled_spec) * rank_pct(pooled_cdf)
+        # Percentile ranks assign positive values to zeros; absent signal stays zero.
+        pooled_ortho[(pooled_spec <= 0) | (pooled_cdf <= 0)] = 0.0
 
         offset = 0
         for c, sk, tk, lm_s, rm_t, natmi_spec, scseq_cdf, det_k in row_slices:

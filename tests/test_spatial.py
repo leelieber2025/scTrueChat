@@ -11,6 +11,30 @@ import scipy.sparse as sp
 import sctruechat as stc
 
 
+@pytest.mark.parametrize("receptor", ["R1", "R1_R2"])
+def test_repeated_sections_preserve_spatial_scores_across_rank_scopes(receptor):
+    """Duplicating an identical section must preserve single-section spatial scores."""
+    section = ad.AnnData(
+        X=np.tile([2.0, 3.0, 4.0, 0.1], (20, 1)),
+        obs=pd.DataFrame({"ct": ["A"] * 10 + ["B"] * 10}, index=[f"c{i}" for i in range(20)]),
+        var=pd.DataFrame(index=["L", "R1", "R2", "BG"]),
+    )
+    section.obsm["spatial"] = np.column_stack([np.arange(20), np.zeros(20)])
+    repeated = ad.concat({"s1": section, "s2": section}, label="section", index_unique="-")
+    resource = pd.DataFrame({"ligand": ["L"], "receptor": [receptor], "pathway_name": ["P"]})
+    kwargs = dict(
+        groupby="ct", resource=resource, input="lognorm", use_cofactors=False,
+        spatial_key="spatial", spatial_range=100.0, key_added=None,
+    )
+    expected = stc.tl.communicate(section, **kwargs).set_index(["source", "target"]).sort_index()
+    for scope in ("interaction", "global"):
+        actual = stc.tl.communicate(
+            repeated, sample_key="section", rank_scope=scope, **kwargs
+        ).set_index(["source", "target"]).sort_index()
+        np.testing.assert_allclose(actual["spatial_score"], expected["spatial_score"])
+        np.testing.assert_array_equal(actual["n_samples_detected"], 2)
+
+
 def _make_spatial_adata(scale: float = 1.0) -> ad.AnnData:
     """Three cell types on 2D tissue: A & B co-localized on the left, C isolated far right."""
     rng = np.random.default_rng(7)
@@ -296,6 +320,5 @@ def test_per_section_auto_radius_and_rigid_invariance():
     ab_in = lr_insuff[(lr_insuff["source"] == "A") & (lr_insuff["target"] == "B")].iloc[0]
     assert ab_in["n_samples_present"] == 0
     assert ab_in["spatial_status"] == "insufficient_samples"
-
 
 

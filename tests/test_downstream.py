@@ -205,3 +205,78 @@ def test_downstream_forced_paired_insufficient_and_partial_overlap():
     assert ds_a["downstream_pvalue"].notna().all()
 
 
+
+@pytest.mark.skipif(importlib.util.find_spec("decoupler") is None, reason="decoupler not installed")
+@pytest.mark.parametrize("paired", [True, "auto", False])
+@pytest.mark.parametrize("changed", [False, True])
+def test_downstream_keeps_untestable_cell_types(paired, changed):
+    rows, expression = [], []
+    for ct, n_donors in [("A", 3), ("B", 1)]:
+        for condition in ("ctrl", "stim"):
+            for donor in range(n_donors):
+                values = np.array([2., 4., 3., 5., 2., 4., 3., 4.])
+                if condition == "stim" and changed:
+                    values[:6] += [0., 0.2, 0.4, 1., 2., 3.]
+                for _ in range(5):
+                    rows.append((ct, condition, f"D{donor}"))
+                    expression.append(values)
+    adata = ad.AnnData(
+        np.array(expression),
+        obs=pd.DataFrame(rows, columns=["ct", "cond", "donor"]),
+        var=pd.DataFrame(index=[f"G{i}" for i in range(8)]),
+    )
+    net = pd.DataFrame({
+        "source": ["P"] * 6, "target": [f"G{i}" for i in range(6)],
+        "weight": [-3., -2., -1., 1., 2., 3.],
+    })
+    with pytest.warns(UserWarning, match="descriptive downstream_score"):
+        result = stc.tl.compute_differential_downstream(
+            adata, "ct", "cond", "ctrl", "stim", net,
+            donor_key="donor", paired=paired, input="lognorm",
+        ).set_index("target")
+    assert set(result.index) == {"A", "B"}
+    if changed:
+        assert result.loc["A", "downstream_score"] > 0
+        assert result.loc["A", "downstream_pvalue"] < 0.05
+    else:
+        assert result.loc["A", "downstream_score"] == 0
+        assert result.loc["A", "downstream_pvalue"] == 1
+    assert pd.isna(result.loc["B", "downstream_pvalue"])
+    assert pd.isna(result.loc["B", "downstream_fdr"])
+    assert np.isfinite(result.loc["B", "downstream_score"])
+    assert result.attrs["donor_tested"]
+
+
+@pytest.mark.parametrize(
+    "kwargs, error, message",
+    [
+        ({"donor_key": "typo"}, KeyError, "typo"),
+        ({"paired": "typo"}, ValueError, "paired must"),
+        ({"condition_b": "ctrl"}, ValueError, "must differ"),
+        ({"condition_b": "missing"}, ValueError, "Both conditions"),
+    ],
+)
+def test_downstream_rejects_invalid_comparison(synthetic_adata, kwargs, error, message):
+    params = dict(groupby="cell_type", condition_key="condition", condition_a="ctrl", condition_b="stim")
+    params.update(kwargs)
+    with pytest.raises(error, match=message):
+        stc.tl.compute_differential_downstream(synthetic_adata, **params)
+
+
+@pytest.mark.skipif(importlib.util.find_spec("decoupler") is None, reason="decoupler not installed")
+def test_downstream_identical_conditions_without_donors():
+    genes = [f"G{i}" for i in range(8)]
+    adata = ad.AnnData(
+        np.tile(np.arange(1., 9.), (10, 1)),
+        obs=pd.DataFrame({"ct": ["A"] * 10, "cond": ["ctrl"] * 5 + ["stim"] * 5}),
+        var=pd.DataFrame(index=genes),
+    )
+    net = pd.DataFrame({"source": ["P"] * 8, "target": genes, "weight": np.arange(8.)})
+    result = stc.tl.compute_differential_downstream(
+        adata, "ct", "cond", "ctrl", "stim", net, input="lognorm",
+    )
+    assert len(result) == 1
+    assert result.iloc[0]["downstream_score"] == 0
+    assert result.iloc[0]["downstream_pvalue"] == 1
+    assert result.iloc[0]["downstream_fdr"] == 1
+    assert not result.attrs["donor_tested"]

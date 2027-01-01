@@ -509,8 +509,8 @@ def communicate(
 
         if rank_scope == "interaction":
             r_natmi = rank_pct(natmi_spec)
-            r_col = rank_pct(col_vec)
-            ortho_score = r_natmi * r_col
+            col_rank = rank_pct(col_vec)
+            ortho_score = r_natmi * col_rank
         else:
             ortho_score = np.zeros(len(s_i), dtype=np.float64)
 

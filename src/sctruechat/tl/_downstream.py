@@ -160,6 +160,19 @@ def compute_differential_downstream(
         Tidy table with columns ``target``, ``regulator``, ``pathway_name``,
         ``downstream_score``, ``downstream_pvalue``, and ``downstream_fdr``.
     """
+    for column in (groupby, condition_key, donor_key):
+        if column is not None and column not in adata.obs:
+            raise KeyError(f"Column {column!r} not found in adata.obs.")
+    if paired not in ("auto", True, False):
+        raise ValueError(f"paired must be 'auto', True, or False; got {paired!r}.")
+    if str(condition_a) == str(condition_b):
+        raise ValueError("condition_a and condition_b must differ.")
+    if adata.obs[condition_key].isna().any():
+        raise ValueError(f"Column {condition_key!r} in adata.obs contains missing (NaN) values.")
+    conditions = set(adata.obs[condition_key].astype(str))
+    if not {str(condition_a), str(condition_b)}.issubset(conditions):
+        raise ValueError("Both conditions must have cells.")
+
     try:
         import decoupler as dc
     except ImportError as exc:
@@ -194,6 +207,20 @@ def compute_differential_downstream(
 
     net, reg_to_pws = _load_downstream_net(downstream, species=species)
     var_str = var_names.astype(str)
+    net = dc.pp.prune(features=var_str.to_numpy(), net=net, tmin=tmin)
+
+    def activity(data: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+        # Constant expression vectors carry no regulator-specific signal and have
+        # undefined ULM correlations. Keep them as zero activity, p=1.
+        regulators = sorted(net["source"].unique())
+        estimates = pd.DataFrame(0.0, index=data.index, columns=regulators)
+        pvalues = pd.DataFrame(1.0, index=data.index, columns=regulators)
+        varying = np.ptp(data.to_numpy(), axis=1) > 0
+        if varying.any():
+            scores, pvals = dc.mt.ulm(data=data.loc[varying], net=net, tmin=tmin, empty=False)
+            estimates.loc[varying, scores.columns] = scores.to_numpy()
+            pvalues.loc[varying, pvals.columns] = pvals.to_numpy()
+        return estimates, pvalues
 
     # When donor replicates are available, score ULM per donor and test B vs A across donors
     tidy_parts = []
@@ -211,7 +238,7 @@ def compute_differential_downstream(
                         donor_meta.append((ct, cond_tag, d))
         if donor_rows:
             d_mat = pd.DataFrame(np.vstack(donor_rows), columns=var_str)
-            d_est, _ = dc.mt.ulm(data=d_mat, net=net, tmin=tmin)
+            d_est, _ = activity(d_mat)
             meta_df = pd.DataFrame(donor_meta, columns=["target", "cond", "donor"])
             for ct in shared_cts:
                 sub_a = meta_df[(meta_df["target"] == ct) & (meta_df["cond"] == "a")]
@@ -229,7 +256,7 @@ def compute_differential_downstream(
                     diff_mean = (vb - va).mean(axis=0)
                     pvals = np.ones(va.shape[1])
                     for j in range(va.shape[1]):
-                        if np.ptp(vb[:, j] - va[:, j]) > 1e-12:
+                        if np.any(np.abs(vb[:, j] - va[:, j]) > 1e-12):
                             pvals[j] = float(ttest_rel(vb[:, j], va[:, j]).pvalue)
                     tidy_parts.append(
                         pd.DataFrame(
@@ -266,39 +293,38 @@ def compute_differential_downstream(
                             )
                         )
 
-    if tidy_parts:
-        tidy = pd.concat(tidy_parts, ignore_index=True)
-    else:
+    donor_tested = bool(tidy_parts)
+    tested_cts = {ct for part in tidy_parts for ct in part["target"]}
+    descriptive_cts = [ct for ct in shared_cts if ct not in tested_cts]
+    if descriptive_cts:
         de_rows = [
             np.asarray(X[m_b & (labels == ct)].mean(axis=0)).ravel()
             - np.asarray(X[m_a & (labels == ct)].mean(axis=0)).ravel()
-            for ct in shared_cts
+            for ct in descriptive_cts
         ]
-        de_mat = pd.DataFrame(np.vstack(de_rows), index=shared_cts, columns=var_str)
-        est, pval = dc.mt.ulm(data=de_mat, net=net, tmin=tmin)
+        de_mat = pd.DataFrame(np.vstack(de_rows), index=descriptive_cts, columns=var_str)
+        est, pval = activity(de_mat)
         est_long = est.reset_index(names="target").melt(
             id_vars="target", var_name="regulator", value_name="downstream_score"
         )
-        if donor_key is not None and paired is True:
+        if donor_key is not None:
+            reason = (
+                "fewer than 3 paired donors were available"
+                if paired is True else "too few independent donors were available"
+            )
             warnings.warn(
-                "paired=True requested for downstream testing, but fewer than 3 paired donors "
-                "were available; returning descriptive downstream_score with NaN p-values/FDR.",
+                f"Downstream testing: {reason} for {descriptive_cts}; "
+                "returning descriptive downstream_score with NaN p-values/FDR.",
                 UserWarning,
                 stacklevel=2,
             )
-            tidy = est_long.assign(downstream_pvalue=np.nan)
+            tidy_parts.append(est_long.assign(downstream_pvalue=np.nan))
         else:
-            if donor_key is not None:
-                warnings.warn(
-                    "Too few donors per condition for donor-level downstream testing; "
-                    "falling back to pseudobulk ULM (p-values treat genes as independent).",
-                    UserWarning,
-                    stacklevel=2,
-                )
             pval_long = pval.reset_index(names="target").melt(
                 id_vars="target", var_name="regulator", value_name="downstream_pvalue"
             )
-            tidy = est_long.merge(pval_long, on=["target", "regulator"])
+            tidy_parts.append(est_long.merge(pval_long, on=["target", "regulator"]))
+    tidy = pd.concat(tidy_parts, ignore_index=True)
     tested_ds = tidy["downstream_pvalue"].notna()
     tidy["downstream_fdr"] = np.nan
     if tested_ds.any():
@@ -339,6 +365,6 @@ def compute_differential_downstream(
             .drop_duplicates(subset=["target", "pathway_name"])
             .reset_index(drop=True)
         )
-    out.attrs["donor_tested"] = bool(tidy_parts)
+    out.attrs["donor_tested"] = donor_tested
     out.attrs["ligand_level"] = is_ligand_level
     return out

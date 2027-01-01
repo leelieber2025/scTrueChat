@@ -21,6 +21,9 @@ def _matrix_min_max_is_int(X: sp.spmatrix | np.ndarray) -> tuple[float, float, b
     matrix storage format (dense, CSR, CSC) and cell ordering.
     """
     if sp.issparse(X):
+        if not getattr(X, "has_canonical_format", False):
+            X = X.tocsr(copy=True)
+            X.sum_duplicates()
         vals = X.data
         max_row_sum = float(np.asarray(X.sum(axis=1)).max()) if X.shape[0] > 0 else 0.0
     else:
@@ -62,6 +65,7 @@ def _normalize_log1p_cp10k(
     """Sparse-safe library-size normalization (CP10k) followed by ``log1p``."""
     if sp.issparse(X):
         mat = X.tocsr().astype(np.float64, copy=True)
+        mat.sum_duplicates()
         row_sums = np.asarray(mat.sum(axis=1)).ravel()
         safe = np.where(row_sums > 0, row_sums, 1.0)
         scale = np.where(row_sums > 0, target_sum / safe, 0.0)
@@ -102,6 +106,18 @@ def resolve_expression_matrix(
     if getattr(adata, "isbacked", False):
         raise ValueError(
             "Backed AnnData objects are not supported directly. Call `adata = adata.to_memory()` first."
+        )
+
+    selected_names = (
+        adata.raw.var_names
+        if layer is None and use_raw and adata.raw is not None
+        else adata.var_names
+    )
+    if not selected_names.is_unique:
+        duplicates = selected_names[selected_names.duplicated()].unique().tolist()
+        raise ValueError(
+            f"Expression matrix has duplicate gene names: {duplicates[:5]}. "
+            "Resolve duplicate genes before analysis."
         )
 
     if layer is not None:
@@ -147,6 +163,9 @@ def resolve_expression_matrix(
             stacklevel=3,
         )
 
+    if sp.issparse(X) and not getattr(X, "has_canonical_format", False):
+        X = X.tocsr(copy=True)
+        X.sum_duplicates()
     vmin, vmax, is_int, max_row_sum = _matrix_min_max_is_int(X)
     if vmin < -1e-6:
         raise ValueError(

@@ -179,3 +179,11 @@ def test_circle_count_pattern_dotplot_and_rank_similarity(ctrl, diff):
     assert isinstance(ax_rs, plt.Axes)
     plt.close(ax_rs.figure)
 
+
+
+def test_signaling_roles_scatter_rejects_zero_scores():
+    table = pd.DataFrame({
+        "source": ["A"], "target": ["B"], "pathway_name": ["P"], "pathway_score": [0.0],
+    })
+    with pytest.raises(ValueError, match="No positive signaling scores"):
+        stc.pl.signaling_roles_scatter(table)

@@ -59,6 +59,24 @@ def test_global_upregulation_is_not_ranked_away():
     assert (diff["pathway"]["delta_pathway"] > 0).all()
 
 
+@pytest.mark.parametrize("silent_gene", [0, 1])
+def test_multi_condition_silent_edges_have_zero_ortho_score(silent_gene):
+    ct = np.tile(np.repeat(["A", "B"], 10), 3)
+    cond = np.repeat(["active", "silent", "partial"], 20)
+    expr = np.tile([2.0, 3.0], (len(ct), 1))
+    expr[cond == "silent", silent_gene] = 0.0
+    expr[(cond == "partial") & (ct == "A"), silent_gene] = 0.0
+    lr = stc.tl.compare_multi_conditions(
+        _adata(expr, ct, cond=cond), "ct", "cond", resource=LR,
+        input="lognorm", use_cofactors=False,
+    )["lr"]
+    silent = (lr["natmi_spec"] == 0) | (lr["scseq_cdf"] == 0)
+    assert silent.any() and (~silent).any()
+    assert (lr.loc[silent, "ortho_score"] == 0).all()
+    assert (lr.loc[~silent, "ortho_score"] > 0).all()
+    assert (lr.loc[lr["condition"] == "silent", "ortho_score"] == 0).all()
+
+
 @pytest.fixture
 def donor_adata():
     ct = np.tile(np.repeat(["A", "B", "C"], 10), 12)
@@ -262,3 +280,49 @@ def test_decoy_receptor_lowers_the_score():
     il1 = lr[(lr["ligand"] == "IL1B") & (lr["source"] == "sender")].set_index("target")
     assert il1.loc["decoy", "natmi_spec"] < il1.loc["plain", "natmi_spec"]
 
+@pytest.mark.parametrize("source", ["X", "counts", "layer", "raw"])
+def test_duplicate_genes_rejected_in_selected_matrix(source):
+    from sctruechat.tl._expression import resolve_expression_matrix
+
+    adata = ad.AnnData(np.ones((10, 3)), var=pd.DataFrame(index=["L", "L", "R"]))
+    kwargs = {}
+    if source == "counts":
+        adata.layers["counts"] = adata.X.copy()
+    elif source == "layer":
+        adata.layers["expression"] = adata.X.copy()
+        kwargs["layer"] = "expression"
+    elif source == "raw":
+        adata.raw = adata.copy()
+        adata.var_names = ["L1", "L2", "R"]
+        kwargs["use_raw"] = True
+    with pytest.raises(ValueError, match="duplicate gene names"):
+        resolve_expression_matrix(adata, **kwargs)
+
+
+def test_unique_raw_usable_when_x_has_duplicate_genes():
+    from sctruechat.tl._expression import resolve_expression_matrix
+
+    adata = ad.AnnData(np.ones((10, 3)), var=pd.DataFrame(index=["L1", "L2", "R"]))
+    adata.raw = adata.copy()
+    adata.var_names = ["L", "L", "R"]
+    _, names, _ = resolve_expression_matrix(adata, use_raw=True)
+    assert names.tolist() == ["L1", "L2", "R"]
+
+@pytest.mark.parametrize("input_mode", ["counts", "lognorm", "auto"])
+@pytest.mark.parametrize("use_counts_layer", [False, True])
+def test_duplicate_sparse_coordinates_match_dense(input_mode, use_counts_layer):
+    from sctruechat.tl._expression import resolve_expression_matrix
+
+    matrix = sp.csr_matrix(
+        (np.tile([1., 2., 3.], 10), np.tile([0, 0, 1], 10), np.arange(0, 31, 3)),
+        shape=(10, 2),
+    )
+    sparse = ad.AnnData(matrix.copy())
+    dense = ad.AnnData(matrix.toarray())
+    if use_counts_layer:
+        sparse.layers["counts"] = matrix.copy()
+        dense.layers["counts"] = matrix.toarray()
+    actual, _, _ = resolve_expression_matrix(sparse, input=input_mode)
+    expected, _, _ = resolve_expression_matrix(dense, input=input_mode)
+    np.testing.assert_allclose(actual.toarray(), expected)
+    assert sparse.X.nnz == 30  # Analysis must not mutate the input representation.

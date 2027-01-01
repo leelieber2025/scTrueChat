@@ -61,6 +61,8 @@ def signaling_roles_scatter(
     colors = get_palette(cells, palette)
     df = subset(df, pathways=pathways)
     df = df[df[score_col] > 0]
+    if df.empty:
+        raise ValueError("No positive signaling scores to plot.")
     x = df.groupby("source")[score_col].sum().reindex(cells, fill_value=0.0)
     y = df.groupby("target")[score_col].sum().reindex(cells, fill_value=0.0)
     links = pd.Series({c: int(((df["source"] == c) | (df["target"] == c)).sum()) for c in cells})
