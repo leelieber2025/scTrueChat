@@ -44,28 +44,44 @@ expression through `co_I_receptor`, together with `IL18BP`, `IL22RA2` and the TR
 
 Predicting which of 22 PBMC cell types respond to a cytokine (≥ 20 differentially
 expressed genes, Parse 10M) from unstimulated cells (`min_expr_cells=5` with
-adaptive small-cluster floor and multi-subunit co-expression filtering). Mean
-AUROC per cytokine, current code:
+adaptive small-cluster floor and multi-subunit co-expression filtering).
 
-| Scenario | `natmi_spec` | `ortho_score` | `scseq_cdf` |
+To isolate the **scoring algorithm** from ligand-receptor database coverage, the
+controlled head-to-head benchmark below evaluates all methods on the exact same
+`liana:consensus` resource (339 cytokine LR pairs). Mean AUROC per cytokine,
+current code:
+
+| Scenario (`resource="liana:consensus"`) | `natmi_spec` | `ortho_score` | `scseq_cdf` |
 |---|---|---|---|
 | Cytokine added from outside (76 detected cytokines) | **0.726** | 0.687 | 0.669 |
 | Produced by the cells themselves (47) | **0.751** | 0.715 | 0.659 |
 | Same, `expr_prop=0.1` (26) | **0.716** | 0.677 | 0.621 |
 
-On the exact matched 80-cytokine exogenous set (`expr_prop=0.0`), `scTrueChat`
-(`natmi_spec`) reaches **0.715 AUROC** and **0.666 AUPRC** (highest AUPRC among
-all 10 methods), matching `scSeqComm` in AUROC (0.720 vs. 0.715, paired Wilcoxon
-p = 0.994, without `scSeqComm`'s cell-count bias) and significantly outperforming
-the other 8 baseline methods (`NATMI` 0.697, p = 0.041; `CellPhoneDB` /
-`SingleCellSignalR` / `GeometricMean` / `Connectome` 0.679, p = 0.015;
-`Connectome scaled` 0.678, p = 0.003; `log2FC` 0.631, p < 1e-4; `CellChat`
-0.587, p < 1e-4).
+On the exact matched 80-cytokine exogenous set (`resource="liana:consensus"`,
+`expr_prop=0.0`), `scTrueChat` (`natmi_spec`) reaches **0.715 AUROC** and
+**0.666 AUPRC** (highest AUPRC among all 10 methods; **0.721 AUROC / 0.674
+AUPRC** with `denoise=True`), matching `scSeqComm` in AUROC (0.720 vs. 0.715,
+paired Wilcoxon p = 0.994, without `scSeqComm`'s cell-count bias) and
+significantly outperforming the other 8 baseline methods (`NATMI` 0.697, p = 0.041;
+`CellPhoneDB` / `SingleCellSignalR` / `GeometricMean` / `Connectome` 0.679,
+p = 0.015; `Connectome scaled` 0.678, p = 0.003; `log2FC` 0.631, p < 1e-4;
+`CellChat` 0.587, p < 1e-4).
+
+**Out-of-the-box default resource (`resource="sctruechat_human"`):** the bundled
+CellChatDB v2–based resource prioritizes curated pathway groupings, heteromeric
+complexes, and cofactors over raw pair count (120 matched cytokine pairs vs.
+339 in `liana:consensus`). On the same Parse 10M exogenous benchmark, running
+`stc.tl.communicate(adata, groupby)` with default `resource="sctruechat_human"`
+covers **67 detected cytokines** with **0.676 AUROC / 0.636 AUPRC** (**0.647
+AUROC** across all 80 cytokines when unmapped/unexpressed cytokines are scored
+0). Users who prioritize broader LR pair coverage over CellChatDB pathway/cofactor
+annotations can pass `resource="liana:consensus"`.
 
 Mouse Immune Dictionary (Cui et al. 2024), cytokine injected into a mouse, PBS
-lymph node cells from GSE202186 (11 cell types annotated from markers, DEG ≥ 20):
+lymph node cells from GSE202186 (11 cell types annotated from markers, DEG ≥ 20,
+evaluated on `liana:mouseconsensus`):
 
-| Scenario | `natmi_spec` | `ortho_score` | `scseq_cdf` |
+| Scenario (`resource="liana:mouseconsensus"`) | `natmi_spec` | `ortho_score` | `scseq_cdf` |
 |---|---|---|---|
 | Whole transcriptome, 17 cytokines evaluated | **0.721** | 0.592 | 0.549 |
 | SuppTable9 cell-type means, 25 cytokines | **0.643** | 0.644 | 0.598 |
