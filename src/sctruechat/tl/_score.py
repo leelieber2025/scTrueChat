@@ -564,11 +564,23 @@ def communicate(
                 data["spatial_score"] = sp_score
                 data["n_samples_present"] = n_pres
                 data["n_samples_detected"] = n_det
+                data["spatial_status"] = np.select(
+                    [n_pres == 0, n_det == 0],
+                    ["insufficient_samples", "not_detected"],
+                    default="detected",
+                )
             else:
                 w_mat = w_contact if is_contact else w_secreted
                 sw = w_mat[s_i, t_i]
+                sp_score = natmi_spec * sw
                 data["spatial_weight"] = sw
-                data["spatial_score"] = natmi_spec * sw
+                data["spatial_score"] = sp_score
+                if sample_key is not None and spatial_aggregation == "per_sample":
+                    n_pres = np.ones(len(sw), dtype=np.int64)
+                    n_det = (sp_score > 0).astype(np.int64)
+                    data["n_samples_present"] = n_pres
+                    data["n_samples_detected"] = n_det
+                    data["spatial_status"] = np.where(n_det > 0, "detected", "not_detected")
 
         records.append(pd.DataFrame(data))
         if n_perms > 0:
@@ -608,7 +620,7 @@ def communicate(
         if spatial_key is not None:
             cols.extend(["spatial_weight", "spatial_score"])
             if sample_key is not None and spatial_aggregation == "per_sample":
-                cols.extend(["n_samples_present", "n_samples_detected"])
+                cols.extend(["n_samples_present", "n_samples_detected", "spatial_status"])
         if n_perms > 0:
             cols.extend(["pvalue", "fdr"])
         out = pd.DataFrame(columns=cols)

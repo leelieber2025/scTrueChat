@@ -211,14 +211,24 @@ def compare_conditions(
     Parameters
     ----------
     donor_key
-        Optional donor column. Adds donor-level pseudobulk tests on ``log1p(lr_means)`` with
-        BH FDR: paired ``ttest_rel`` with at least 3 shared donors, else Welch ``ttest_ind``.
-        Donors with fewer than ``min_cells`` cells of a cell type are left out for its pairs;
-        pairs with too few donors get ``NaN``.
+        Optional donor column. Adds per-edge donor-level pseudobulk tests on
+        ``log1p(test_metric)`` with BH FDR, plus ``n_donors_a``, ``n_donors_b``,
+        ``n_paired``, and ``test_method``. Donors with fewer than ``min_cells``
+        cells of a cell type are left out for its pairs; pairs with too few donors
+        get ``NaN``.
+    paired
+        ``"auto"`` (default: paired ``ttest_rel`` when an edge has >= 3 shared
+        donors, else Welch ``ttest_ind`` excluding partially overlapping donors),
+        ``True`` (require paired ``ttest_rel``), or ``False`` (always Welch
+        ``ttest_ind``). Also forwarded to ``compute_differential_downstream``.
+    test_metric
+        ``"natmi_spec"`` (default: tests pooled-reference donor ``natmi_spec``
+        and aggregates pathways with ``pathway_method``) or ``"lr_mean"`` (tests
+        donor arithmetic mean expression).
     pseudo_replicates
         Optional integer (e.g. ``3``) for pooled or single-sample datasets without biological
         replicates. Randomly partitions each condition × cell type into ``pseudo_replicates``
-        balanced splits to compute within-sample pseudobulk p-values/FDR (with a warning).
+        arm-prefixed unpaired splits to compute within-sample pseudobulk p-values/FDR (with a warning).
     expr_prop
         Minimum fraction of expressing cells, to be met in at least one condition.
     min_cells

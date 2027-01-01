@@ -250,8 +250,52 @@ def test_per_section_auto_radius_and_rigid_invariance():
         input="lognorm",
     )
     assert empty_lr.empty
-    assert {"spatial_weight", "spatial_score", "n_samples_present", "n_samples_detected"}.issubset(
-        empty_lr.columns
+    assert {
+        "spatial_weight",
+        "spatial_score",
+        "n_samples_present",
+        "n_samples_detected",
+        "spatial_status",
+    }.issubset(empty_lr.columns)
+
+    # Single-section with sample_key also emits consistent sample-level columns
+    ad_one = adata[adata.obs["section"] == "secA"].copy()
+    lr_one = stc.tl.communicate(
+        ad_one,
+        groupby="ct",
+        resource=res,
+        spatial_key="spatial",
+        sample_key="section",
+        pathway_method=None,
+        input="lognorm",
     )
+    assert {"n_samples_present", "n_samples_detected", "spatial_status"}.issubset(lr_one.columns)
+    assert (lr_one["n_samples_present"] == 1).all()
+
+    # Zero eligible sections for A<->B (S1 has 20 A + 2 B; S2 has 2 A + 20 B) -> insufficient_samples
+    X_z = rng.exponential(0.5, size=(44, len(genes))).astype(np.float32)
+    X_z[:, :2] += 2.0
+    obs_z = pd.DataFrame(
+        {
+            "ct": ["A"] * 20 + ["B"] * 2 + ["A"] * 2 + ["B"] * 20,
+            "section": ["S1"] * 22 + ["S2"] * 22,
+        }
+    )
+    ad_insuff = ad.AnnData(X=sp.csr_matrix(X_z), obs=obs_z, var=pd.DataFrame(index=genes))
+    ad_insuff.obsm["spatial"] = rng.uniform(0, 5, size=(44, 2))
+    lr_insuff = stc.tl.communicate(
+        ad_insuff,
+        groupby="ct",
+        resource=res,
+        spatial_key="spatial",
+        sample_key="section",
+        min_cells=5,
+        pathway_method=None,
+        input="lognorm",
+    )
+    ab_in = lr_insuff[(lr_insuff["source"] == "A") & (lr_insuff["target"] == "B")].iloc[0]
+    assert ab_in["n_samples_present"] == 0
+    assert ab_in["spatial_status"] == "insufficient_samples"
+
 
 

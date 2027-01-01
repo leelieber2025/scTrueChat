@@ -470,7 +470,17 @@ def test_timecourse_donor_celltype_without_lr_edges_and_exact_donor_agg():
         n_draws=2,
     )
     assert "Erythrocyte" in res["meta"]["cell_types"]
+    assert res["meta"]["edge_scope"] == "within_timepoint"
     assert res["pathway_summary"]["pvalue"].notna().any()
+
+    # Empty timecourse schema includes all new summary columns
+    from sctruechat.tl._timecourse import _empty_timecourse_tables
+
+    emp = _empty_timecourse_tables()
+    assert {"n_edges", "mean_edge_control", "mean_edge_treated", "delta_mean_edge"}.issubset(
+        emp["pathway_summary"].columns
+    )
+
 
 
 

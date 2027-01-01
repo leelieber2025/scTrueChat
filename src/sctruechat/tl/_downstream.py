@@ -241,35 +241,34 @@ def compute_differential_downstream(
                             }
                         )
                     )
-                elif len(sub_a) >= 2 and len(sub_b) >= 2:
-                    va = d_est.iloc[sub_a.index].to_numpy(dtype=float)
-                    vb = d_est.iloc[sub_b.index].to_numpy(dtype=float)
-                    diff_mean = vb.mean(axis=0) - va.mean(axis=0)
-                    pvals = np.ones(va.shape[1])
-                    for j in range(va.shape[1]):
-                        if np.ptp(np.concatenate([va[:, j], vb[:, j]])) > 1e-12:
-                            pvals[j] = float(ttest_ind(vb[:, j], va[:, j], equal_var=False).pvalue)
-                    tidy_parts.append(
-                        pd.DataFrame(
-                            {
-                                "target": ct,
-                                "regulator": d_est.columns,
-                                "downstream_score": diff_mean,
-                                "downstream_pvalue": np.nan_to_num(pvals, nan=1.0),
-                            }
+                elif not use_paired:
+                    if paired == "auto" and 0 < len(shared_d) < 3:
+                        sub_a = sub_a.loc[~sub_a["donor"].isin(shared_d)]
+                        sub_b = sub_b.loc[~sub_b["donor"].isin(shared_d)]
+                    if len(sub_a) >= 2 and len(sub_b) >= 2:
+                        va = d_est.iloc[sub_a.index].to_numpy(dtype=float)
+                        vb = d_est.iloc[sub_b.index].to_numpy(dtype=float)
+                        diff_mean = vb.mean(axis=0) - va.mean(axis=0)
+                        pvals = np.ones(va.shape[1])
+                        for j in range(va.shape[1]):
+                            if np.ptp(np.concatenate([va[:, j], vb[:, j]])) > 1e-12:
+                                pvals[j] = float(
+                                    ttest_ind(vb[:, j], va[:, j], equal_var=False).pvalue
+                                )
+                        tidy_parts.append(
+                            pd.DataFrame(
+                                {
+                                    "target": ct,
+                                    "regulator": d_est.columns,
+                                    "downstream_score": diff_mean,
+                                    "downstream_pvalue": np.nan_to_num(pvals, nan=1.0),
+                                }
+                            )
                         )
-                    )
 
     if tidy_parts:
         tidy = pd.concat(tidy_parts, ignore_index=True)
     else:
-        if donor_key is not None:
-            warnings.warn(
-                "Too few donors per condition for donor-level downstream testing; "
-                "falling back to pseudobulk ULM (p-values treat genes as independent).",
-                UserWarning,
-                stacklevel=2,
-            )
         de_rows = [
             np.asarray(X[m_b & (labels == ct)].mean(axis=0)).ravel()
             - np.asarray(X[m_a & (labels == ct)].mean(axis=0)).ravel()
@@ -280,14 +279,35 @@ def compute_differential_downstream(
         est_long = est.reset_index(names="target").melt(
             id_vars="target", var_name="regulator", value_name="downstream_score"
         )
-        pval_long = pval.reset_index(names="target").melt(
-            id_vars="target", var_name="regulator", value_name="downstream_pvalue"
+        if donor_key is not None and paired is True:
+            warnings.warn(
+                "paired=True requested for downstream testing, but fewer than 3 paired donors "
+                "were available; returning descriptive downstream_score with NaN p-values/FDR.",
+                UserWarning,
+                stacklevel=2,
+            )
+            tidy = est_long.assign(downstream_pvalue=np.nan)
+        else:
+            if donor_key is not None:
+                warnings.warn(
+                    "Too few donors per condition for donor-level downstream testing; "
+                    "falling back to pseudobulk ULM (p-values treat genes as independent).",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            pval_long = pval.reset_index(names="target").melt(
+                id_vars="target", var_name="regulator", value_name="downstream_pvalue"
+            )
+            tidy = est_long.merge(pval_long, on=["target", "regulator"])
+    tested_ds = tidy["downstream_pvalue"].notna()
+    tidy["downstream_fdr"] = np.nan
+    if tested_ds.any():
+        tidy.loc[tested_ds, "downstream_pvalue"] = (
+            tidy.loc[tested_ds, "downstream_pvalue"].clip(0.0, 1.0)
         )
-        tidy = est_long.merge(pval_long, on=["target", "regulator"])
-    tidy["downstream_pvalue"] = tidy["downstream_pvalue"].fillna(1.0).clip(0.0, 1.0)
-    tidy["downstream_fdr"] = false_discovery_control(
-        tidy["downstream_pvalue"].to_numpy(dtype=np.float64), method="bh"
-    )
+        tidy.loc[tested_ds, "downstream_fdr"] = false_discovery_control(
+            tidy.loc[tested_ds, "downstream_pvalue"].to_numpy(dtype=np.float64), method="bh"
+        )
 
     # Expand regulator -> CellChatDB pathway_name mapping (falling back to regulator name itself)
     expanded = []

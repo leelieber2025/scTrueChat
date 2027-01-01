@@ -163,3 +163,45 @@ def test_compare_conditions_downstream_nichenet():
     assert "supported" not in set(diff_nod["lr"]["evidence_tier"])
     assert "suggestive" in set(diff_nod["lr"]["evidence_tier"])
 
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("decoupler") is None,
+    reason="decoupler not installed",
+)
+def test_downstream_forced_paired_insufficient_and_partial_overlap():
+    """paired=True with <3 paired donors returns NaN p-values/FDR (no ULM p-value fallback)."""
+    rng = np.random.default_rng(31)
+    targets = [f"TGT_{i}" for i in range(10)]
+    genes = ["TNF", "TNFRSF1A", *targets, *[f"BG_{i}" for i in range(40)]]
+    n = 40
+    X = rng.exponential(0.3, size=(2 * n, len(genes))).astype(np.float32)
+    X[n:, 2 : 2 + len(targets)] += 2.0
+    # Only 2 shared donors (D1, D2) + 2 independent per arm (D3, D4 vs D5, D6)
+    obs = pd.DataFrame(
+        {
+            "ct": ["R"] * (2 * n),
+            "cond": ["ctrl"] * n + ["stim"] * n,
+            "donor": np.concatenate(
+                [np.tile(["D1", "D2", "D3", "D4"], n // 4), np.tile(["D1", "D2", "D5", "D6"], n // 4)]
+            ),
+        }
+    )
+    adata = ad.AnnData(X=sp.csr_matrix(X), obs=obs, var=pd.DataFrame(index=genes))
+    net = pd.DataFrame({"source": ["TNF"] * len(targets), "target": targets, "weight": 1.0})
+
+    # paired=True with only 2 shared donors -> NaN p-value/FDR, descriptive score kept
+    with pytest.warns(UserWarning, match="fewer than 3 paired donors"):
+        ds_p = stc.tl.compute_differential_downstream(
+            adata, "ct", "cond", "ctrl", "stim", net, donor_key="donor", paired=True, input="lognorm"
+        )
+    assert ds_p["downstream_score"].notna().all()
+    assert ds_p["downstream_pvalue"].isna().all()
+    assert ds_p["downstream_fdr"].isna().all()
+
+    # paired="auto" with 2 shared + 2+2 independent -> tests D3,D4 vs D5,D6 cleanly
+    ds_a = stc.tl.compute_differential_downstream(
+        adata, "ct", "cond", "ctrl", "stim", net, donor_key="donor", paired="auto", input="lognorm"
+    )
+    assert ds_a["downstream_pvalue"].notna().all()
+
+

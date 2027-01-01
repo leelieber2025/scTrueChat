@@ -82,7 +82,11 @@ def _empty_timecourse_tables() -> dict[str, pd.DataFrame]:
                 "pathway_name",
                 "score_control",
                 "score_treated",
+                "n_edges",
                 "delta_score",
+                "mean_edge_control",
+                "mean_edge_treated",
+                "delta_mean_edge",
                 "log2fc_score",
             ]
         ),
@@ -277,7 +281,7 @@ def _compute_donor_stats_fast(
                     if len(idx) >= min_cells_donor:
                         d_mean[ct_i] = np.asarray(X_sub[idx].mean(axis=0)).ravel()
                         d_pres[ct_i] = True
-                if d_pres.sum() >= 2:
+                if d_pres.any():
                     donor_keys.append((tp, grp, str(d)))
                     donor_means_list.append(d_mean)
                     donor_present_list.append(d_pres)
@@ -447,7 +451,7 @@ def _compute_donor_stats_fast(
     for d_i, (tp, grp, donor) in enumerate(donor_keys):
         sh_cts = sorted(testable_cts_by_tp.get(tp, set()))
         sh_idx = np.array([ct_to_i[c] for c in sh_cts], dtype=np.int64)
-        if len(sh_idx) >= 2 and d_pres[d_i, sh_idx].all():
+        if len(sh_idx) >= 1 and d_pres[d_i, sh_idx].all():
             tot_mat = cl_tot_mat[d_i][sh_idx][:, sh_idx]  # (n_sh, n_sh)
             out_v = tot_mat.sum(axis=1)
             in_v = tot_mat.sum(axis=0)
@@ -720,6 +724,10 @@ def compare_timecourse(
             "treated": treated,
             "cell_types": [],
             "has_donors": False,
+            "replicate_type": (
+                "donor" if donor_key is not None else ("pseudo" if pseudo_replicates is not None else "none")
+            ),
+            "edge_scope": edge_scope,
         }
         return out
 
@@ -958,5 +966,6 @@ def compare_timecourse(
             "replicate_type": (
                 "donor" if donor_key is not None else ("pseudo" if pseudo_replicates is not None else "none")
             ),
+            "edge_scope": edge_scope,
         },
     }
