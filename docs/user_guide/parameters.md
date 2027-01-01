@@ -3,7 +3,8 @@
 ## `stc.tl.communicate`
 
 - `groupby`: column in `adata.obs` with cell-type labels.
-- `resource`: `"sctruechat_human"` (default), `"sctruechat_mouse"`, `"cellchat_human"`, `"cellchat_mouse"`, `"liana:<name>"`, or a custom DataFrame.
+- `resource`: `None` (default: loads `liana:consensus` / `liana:mouseconsensus` at runtime with CellChatDB v2 cofactor & pathway annotations overlaid, falling back with a warning to bundled `"sctruechat_human"` / `"sctruechat_mouse"` if `liana` is not installed), `"sctruechat_human"`, `"sctruechat_mouse"`, `"cellchat_human"`, `"cellchat_mouse"`, `"liana:<name>"`, or a custom DataFrame.
+- `species`: `"human"` or `"mouse"` (optional; when `resource=None`, passing `species="mouse"` automatically selects the mouse resource and cofactors).
 - `input`: expression matrix mode: `"auto"` (default: auto-detect raw integer counts vs. log-normalized), `"counts"`, or `"lognorm"`.
 - `expr_prop`: minimum fraction of expressing cells per subunit (default `0.0`, no upper-tail truncation).
 - `min_expr_cells`: global per-subunit expressing-cell floor and cap on the adaptive per-cluster floor `min(min_expr_cells, max(2, ceil(0.05 * n_c)))` (default `5`), rejecting single-cell noise while preserving low-proportion receptors in small clusters.

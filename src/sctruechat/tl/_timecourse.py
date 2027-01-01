@@ -11,7 +11,7 @@ from scipy.stats import f as f_dist
 from scipy.stats import false_discovery_control, ttest_ind, ttest_rel
 
 from ..db import load_cofactors, load_resource
-from ..db._resource import _infer_species
+from ..db._resource import _infer_species, resolve_resource_name
 from ._expression import (
     adaptive_min_cells,
     assign_pseudo_replicates,
@@ -213,8 +213,9 @@ def _compute_donor_stats_fast(
     )
     X_all = sp.csr_matrix(X_all)
 
-    res_df = load_resource(resource, annotation=annotation)
-    eff_species = species or _infer_species(resource) or res_df.attrs.get("species")
+    eff_resource = resolve_resource_name(resource, species)
+    res_df = load_resource(eff_resource, annotation=annotation)
+    eff_species = species or _infer_species(eff_resource) or res_df.attrs.get("species")
     cofactors = load_cofactors(eff_species) if (use_cofactors and eff_species is not None) else {}
 
     known = set(var_names)
@@ -568,7 +569,7 @@ def compare_timecourse(
     control: str,
     treated: str,
     timepoints: list[str] | None = None,
-    resource: str | pd.DataFrame = "sctruechat_human",
+    resource: str | pd.DataFrame | None = None,
     *,
     donor_key: str | None = None,
     pseudo_replicates: int | None = None,

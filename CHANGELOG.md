@@ -2,6 +2,14 @@
 
 All notable changes to **scTrueChat** are documented in this file.
 
+## [0.2.3] - 2026-12-31
+
+### Changed
+- **Default resource now loads LIANA consensus + CellChatDB v2 cofactor annotations at runtime**: when `resource=None` (default), `scTrueChat` loads `liana:consensus` (human) or `liana:mouseconsensus` (mouse) at runtime and overlays `agonist`, `antagonist`, `co_A_receptor`, `co_I_receptor`, `pathway_name`, and `annotation` from `sctruechat_{species}` via exact name match then full subunit-set match (603 human / 566 mouse LIANA pairs receive cofactor annotations; Parse 10M 80-cytokine AUROC **0.714 / AUPRC 0.666**; Mouse GSE202186 AUROC **0.721 / AUPRC 0.729**). If `liana` is not installed, gracefully falls back to bundled `sctruechat_{species}` with a `UserWarning`.
+
+### Fixed
+- **`species="mouse"` auto-selects mouse resource**: `resource` now defaults to `None` across `communicate`, `compare_conditions`, `compare_multi_conditions`, `compare_timecourse`, and `spatial_local_scores`, automatically selecting the mouse resource when `species="mouse"` is passed (and raising `ValueError` on conflicting `resource` and `species`).
+
 ## [0.2.2] - 2026-12-31
 
 ### Added

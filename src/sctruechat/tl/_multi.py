@@ -9,7 +9,7 @@ import scipy.sparse as sp
 from scipy.stats import norm
 
 from ..db import load_cofactors, load_resource
-from ..db._resource import _infer_species
+from ..db._resource import _infer_species, resolve_resource_name
 from ._diff import _subsampled_means
 from ._expression import (
     adaptive_min_cells,
@@ -35,7 +35,7 @@ def compare_multi_conditions(
     groupby: str,
     condition_key: str,
     conditions: list[str] | None = None,
-    resource: str | pd.DataFrame = "sctruechat_human",
+    resource: str | pd.DataFrame | None = None,
     *,
     layer: str | None = None,
     use_raw: bool = False,
@@ -94,9 +94,10 @@ def compare_multi_conditions(
         )
     labels_all = np.where(valid_gb, gb_s.astype(str).to_numpy(), "")
 
-    res_df = load_resource(resource, annotation=annotation)
-    eff_species = species or _infer_species(resource) or res_df.attrs.get("species")
-    warn_missing_cofactor_species(resource, eff_species, use_cofactors)
+    eff_resource = resolve_resource_name(resource, species)
+    res_df = load_resource(eff_resource, annotation=annotation)
+    eff_species = species or _infer_species(eff_resource) or res_df.attrs.get("species")
+    warn_missing_cofactor_species(eff_resource, eff_species, use_cofactors)
     cofactors = load_cofactors(eff_species) if (use_cofactors and eff_species is not None) else {}
 
     X_all, var_names, _ = resolve_expression_matrix(

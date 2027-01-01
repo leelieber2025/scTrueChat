@@ -11,7 +11,7 @@ import scipy.sparse as sp
 from scipy.stats import false_discovery_control, norm
 
 from ..db import load_cofactors, load_resource
-from ..db._resource import _infer_species
+from ..db._resource import _infer_species, resolve_resource_name
 from ._denoise import denoise_lr_means
 from ._expression import (
     adaptive_min_cells,
@@ -145,7 +145,7 @@ def _permutation_pvalues(
 def communicate(
     adata: ad.AnnData,
     groupby: str,
-    resource: str | pd.DataFrame = "sctruechat_human",
+    resource: str | pd.DataFrame | None = None,
     *,
     layer: str | None = None,
     use_raw: bool = False,
@@ -277,9 +277,10 @@ def communicate(
             f"Unknown spatial_aggregation {spatial_aggregation!r}. Choose from 'per_sample', 'pooled'."
         )
 
-    res_df = load_resource(resource, annotation=annotation)
-    eff_species = species or _infer_species(resource) or res_df.attrs.get("species")
-    warn_missing_cofactor_species(resource, eff_species, use_cofactors)
+    eff_resource = resolve_resource_name(resource, species)
+    res_df = load_resource(eff_resource, annotation=annotation)
+    eff_species = species or _infer_species(eff_resource) or res_df.attrs.get("species")
+    warn_missing_cofactor_species(eff_resource, eff_species, use_cofactors)
     cofactors = load_cofactors(eff_species) if (use_cofactors and eff_species is not None) else {}
 
     X, var_names, input_norm = resolve_expression_matrix(

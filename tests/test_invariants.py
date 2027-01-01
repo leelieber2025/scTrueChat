@@ -226,3 +226,41 @@ def test_empty_result_schema():
     assert {"timepoint", "cluster", "delta_outgoing", "delta_incoming"}.issubset(
         empty["cluster_summary"].columns
     )
+
+
+def test_species_mouse_auto_selects_mouse_resource(monkeypatch):
+    """Passing species='mouse' without resource= selects mouse resource; missing liana falls back."""
+    import builtins
+
+    from sctruechat.db import _resource
+
+    rng = np.random.default_rng(5)
+    genes = ["Tnf", "Tnfrsf1a", "Cxcl10", "Cxcr3", *[f"Bg{i}" for i in range(40)]]
+    X = rng.exponential(0.4, size=(40, len(genes))).astype(np.float32)
+    X[:20, 0] += 2.5
+    X[20:, 1] += 2.5
+    obs = pd.DataFrame({"ct": ["Mono"] * 20 + ["T"] * 20})
+    ad_m = ad.AnnData(X=sp.csr_matrix(X), obs=obs, var=pd.DataFrame(index=genes))
+
+    lr = stc.tl.communicate(ad_m, "ct", species="mouse", pathway_method=None, input="lognorm")
+    assert not lr.empty
+    assert ad_m.uns["sctruechat"]["params"]["species"] == "mouse"
+
+    with pytest.raises(ValueError, match="Conflicting"):
+        stc.tl.communicate(ad_m, "ct", resource="sctruechat_human", species="mouse")
+
+    # Simulate liana not installed -> warns and falls back to bundled sctruechat_mouse
+    _resource._DEFAULT_CACHE.clear()
+    real_import = builtins.__import__
+
+    def _no_liana(name, *args, **kwargs):
+        if name == "liana" or name.startswith("liana."):
+            raise ImportError("mocked missing liana")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _no_liana)
+    with pytest.warns(UserWarning, match="falling back to bundled 'sctruechat_mouse'"):
+        lr_fb = stc.tl.communicate(ad_m, "ct", species="mouse", pathway_method=None, input="lognorm")
+    assert not lr_fb.empty
+    _resource._DEFAULT_CACHE.clear()
+

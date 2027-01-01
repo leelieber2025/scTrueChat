@@ -67,15 +67,18 @@ significantly outperforming the other 8 baseline methods (`NATMI` 0.697, p = 0.0
 p = 0.015; `Connectome scaled` 0.678, p = 0.003; `log2FC` 0.631, p < 1e-4;
 `CellChat` 0.587, p < 1e-4).
 
-**Out-of-the-box default resource (`resource="sctruechat_human"`):** the bundled
-CellChatDB v2–based resource prioritizes curated pathway groupings, heteromeric
-complexes, and cofactors over raw pair count (120 matched cytokine pairs vs.
-339 in `liana:consensus`). On the same Parse 10M exogenous benchmark, running
-`stc.tl.communicate(adata, groupby)` with default `resource="sctruechat_human"`
-covers **67 detected cytokines** with **0.676 AUROC / 0.636 AUPRC** (**0.647
-AUROC** across all 80 cytokines when unmapped/unexpressed cytokines are scored
-0). Users who prioritize broader LR pair coverage over CellChatDB pathway/cofactor
-annotations can pass `resource="liana:consensus"`.
+**Default resource (`resource=None`):** when `liana` is installed, `scTrueChat`
+loads `liana:consensus` (human, 4,624 pairs) or `liana:mouseconsensus` (mouse,
+3,989 pairs) at runtime and transfers CellChatDB v2 cofactor, pathway, and
+annotation metadata from `sctruechat_{species}` via exact name match then full
+subunit-set match (603 human / 566 mouse LIANA pairs receive cofactor
+annotations). Out-of-the-box `stc.tl.communicate(adata, groupby)` reaches
+**0.714 AUROC / 0.666 AUPRC** on Parse 10M (80 cytokines) and **0.721 AUROC /
+0.729 AUPRC** on Mouse Immune Dictionary (`GSE202186`, DEG ≥ 20, with
+`species="mouse"`). If `liana` is not installed, `scTrueChat` warns and falls
+back automatically to the bundled offline `sctruechat_human` / `sctruechat_mouse`
+resource (CellChatDB v2 + supplement; 0.676 AUROC on 67 detected Parse 10M
+cytokines, 0.647 across all 80).
 
 Mouse Immune Dictionary (Cui et al. 2024), cytokine injected into a mouse, PBS
 lymph node cells from GSE202186 (11 cell types annotated from markers, DEG ≥ 20,

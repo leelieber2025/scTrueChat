@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import warnings
 from importlib import resources
 
 import pandas as pd
@@ -101,13 +102,95 @@ def load_nichenet_prior(species: str = "human") -> pd.DataFrame:
         return pd.read_csv(fh, compression="gzip")
 
 
-def _infer_species(resource: str | pd.DataFrame) -> str | None:
+def _infer_species(resource: str | pd.DataFrame | None) -> str | None:
     if isinstance(resource, str):
         if "mouse" in resource:
             return "mouse"
         if "human" in resource:
             return "human"
     return None
+
+
+_CF_COLS = ("agonist", "antagonist", "co_A_receptor", "co_I_receptor")
+_DEFAULT_CACHE: dict[str, pd.DataFrame] = {}
+
+
+def _load_liana_with_cofactors(species: str) -> pd.DataFrame:
+    """Load LIANA consensus at runtime and overlay CellChatDB v2 cofactor/pathway annotations.
+
+    Falls back to bundled ``sctruechat_{species}`` with a UserWarning if ``liana`` is not installed.
+    """
+    if species in _DEFAULT_CACHE:
+        return _DEFAULT_CACHE[species].copy()
+
+    lname = "liana:consensus" if species == "human" else "liana:mouseconsensus"
+    try:
+        l_df = load_resource(lname)
+    except ImportError:
+        warnings.warn(
+            f"Package 'liana' is not installed; falling back to bundled 'sctruechat_{species}'. "
+            "Install 'liana' (`pip install liana`) to use the default LIANA consensus + cofactor resource.",
+            UserWarning,
+            stacklevel=4,
+        )
+        return load_resource(f"sctruechat_{species}")
+
+    s_df = load_resource(f"sctruechat_{species}")
+    exact: dict[tuple[str, str], list] = {}
+    sub: dict[tuple[frozenset[str], frozenset[str]], list] = {}
+    for q in s_df.itertuples(index=False):
+        exact.setdefault((str(q.ligand), str(q.receptor)), []).append(q)
+        sub.setdefault((frozenset(q.ligand_subunits), frozenset(q.receptor_subunits)), []).append(q)
+
+    rows = []
+    for q in l_df.itertuples(index=False):
+        ms = exact.get((str(q.ligand), str(q.receptor)))
+        if not ms:
+            ms = sub.get((frozenset(q.ligand_subunits), frozenset(q.receptor_subunits)))
+        rec = {
+            "interaction_name": q.interaction_name,
+            "pathway_name": q.pathway_name,
+            "ligand": q.ligand,
+            "receptor": q.receptor,
+            "ligand_subunits": tuple(q.ligand_subunits),
+            "receptor_subunits": tuple(q.receptor_subunits),
+            "annotation": q.annotation,
+            "agonist": "",
+            "antagonist": "",
+            "co_A_receptor": "",
+            "co_I_receptor": "",
+        }
+        if ms:
+            ann = [m for m in ms if any(getattr(m, c) for c in _CF_COLS)]
+            m = ann[0] if ann else ms[0]
+            for c in _CF_COLS:
+                rec[c] = getattr(m, c)
+            rec["pathway_name"] = m.pathway_name
+            rec["annotation"] = m.annotation
+        rows.append(rec)
+
+    out = pd.DataFrame(rows)
+    out.attrs["species"] = species
+    _DEFAULT_CACHE[species] = out
+    return out.copy()
+
+
+def resolve_resource_name(
+    resource: str | pd.DataFrame | None,
+    species: str | None = None,
+) -> str | pd.DataFrame:
+    """Resolve default ``resource=None`` from ``species`` (``"human"`` or ``"mouse"``)."""
+    if species is not None and species not in {"human", "mouse"}:
+        raise ValueError(f"Unknown species {species!r}. Choose from 'human', 'mouse'.")
+    if resource is None or (isinstance(resource, str) and resource == "auto"):
+        return f"default_{species}" if species is not None else "default_human"
+    inferred = _infer_species(resource)
+    if species is not None and inferred is not None and inferred != species:
+        raise ValueError(
+            f"Conflicting resource={resource!r} ({inferred}) and species={species!r}. "
+            f"Omit resource or pass resource='sctruechat_{species}'."
+        )
+    return resource
 
 
 def load_resource(
@@ -140,6 +223,15 @@ def load_resource(
         Standardized LR table with subunit tuples, pathway, annotation, and
         optional CellChatDB cofactor columns.
     """
+    if isinstance(resource, str) and resource in {"default_human", "default_mouse"}:
+        sp_name = "mouse" if resource == "default_mouse" else "human"
+        out = _load_liana_with_cofactors(sp_name)
+        if annotation is not None:
+            allowed = {annotation} if isinstance(annotation, str) else set(annotation)
+            out = out[out["annotation"].isin(allowed)].reset_index(drop=True)
+            out.attrs["species"] = sp_name
+        return out
+
     if isinstance(resource, pd.DataFrame):
         df = resource.copy()
     elif isinstance(resource, str) and resource in _BASE_FILES:

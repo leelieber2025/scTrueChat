@@ -9,7 +9,7 @@ import scipy.sparse as sp
 from scipy.stats import false_discovery_control, norm, ttest_ind, ttest_rel
 
 from ..db import load_cofactors, load_resource
-from ..db._resource import _infer_species
+from ..db._resource import _infer_species, resolve_resource_name
 from ._downstream import compute_differential_downstream
 from ._expression import (
     adaptive_min_cells,
@@ -168,7 +168,7 @@ def compare_conditions(
     condition_key: str,
     condition_a: str,
     condition_b: str,
-    resource: str | pd.DataFrame = "sctruechat_human",
+    resource: str | pd.DataFrame | None = None,
     *,
     donor_key: str | None = None,
     paired: bool | str = "auto",
@@ -305,9 +305,10 @@ def compare_conditions(
         for m, counts in zip(in_cond, n)
     ]  # fmt: skip
 
-    res_df = load_resource(resource, annotation=annotation)
-    eff_species = species or _infer_species(resource) or res_df.attrs.get("species")
-    warn_missing_cofactor_species(resource, eff_species, use_cofactors)
+    eff_resource = resolve_resource_name(resource, species)
+    res_df = load_resource(eff_resource, annotation=annotation)
+    eff_species = species or _infer_species(eff_resource) or res_df.attrs.get("species")
+    warn_missing_cofactor_species(eff_resource, eff_species, use_cofactors)
     cofactors = load_cofactors(eff_species) if (use_cofactors and eff_species is not None) else {}
     known = set(var_names)
     rows = [

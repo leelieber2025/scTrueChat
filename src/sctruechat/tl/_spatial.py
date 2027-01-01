@@ -7,7 +7,7 @@ import scipy.sparse as sp
 from scipy.spatial import cKDTree
 
 from ..db import load_cofactors, load_resource
-from ..db._resource import _infer_species
+from ..db._resource import _infer_species, resolve_resource_name
 from ._expression import aggregate_complex, cofactor_factor, resolve_expression_matrix
 
 
@@ -180,7 +180,7 @@ def spatial_local_scores(
     *,
     spatial_key: str = "spatial",
     sample_key: str | None = None,
-    resource: str | pd.DataFrame = "sctruechat_human",
+    resource: str | pd.DataFrame | None = None,
     layer: str | None = None,
     use_raw: bool = False,
     input: str = "auto",
@@ -205,10 +205,11 @@ def spatial_local_scores(
     if spatial_key not in adata.obsm:
         raise KeyError(f"Key {spatial_key!r} not found in adata.obsm.")
 
-    res_df = load_resource(resource)
+    eff_resource = resolve_resource_name(resource, species)
+    res_df = load_resource(eff_resource)
     match = res_df[res_df["interaction_name"] == interaction]
     if match.empty:
-        raise ValueError(f"Interaction {interaction!r} not found in resource {resource!r}.")
+        raise ValueError(f"Interaction {interaction!r} not found in resource {eff_resource!r}.")
     row = match.iloc[0]
 
     X, var_names, _ = resolve_expression_matrix(
@@ -220,7 +221,7 @@ def spatial_local_scores(
         if g not in gene_to_idx:
             raise KeyError(f"Subunit gene {g!r} for {interaction!r} not found in adata.var_names.")
 
-    eff_species = species or _infer_species(resource) or res_df.attrs.get("species")
+    eff_species = species or _infer_species(eff_resource) or res_df.attrs.get("species")
     cofactors = load_cofactors(eff_species) if (use_cofactors and eff_species is not None) else {}
 
     def _expression(subunits: tuple[str, ...], positive: str, negative: str) -> np.ndarray:
