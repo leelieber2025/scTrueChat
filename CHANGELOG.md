@@ -9,6 +9,7 @@ All notable changes to **scTrueChat** are documented in this file.
 
 ### Fixed
 - **`species="mouse"` resource selection**: `resource` now defaults to `None` across `communicate`, `compare_conditions`, `compare_multi_conditions`, `compare_timecourse`, and `spatial_local_scores`, automatically selecting the mouse resource when `species="mouse"` is passed and raising `ValueError` on conflicting `resource` and `species`.
+- **Spatial, multi-condition, downstream, and input hardening**: fixed per-sample spatial scoring under `rank_scope="interaction"`, zeroed absent-signal `ortho_score` in `compare_multi_conditions`, rejected duplicate gene names and canonicalized non-canonical sparse matrices in `resolve_expression_matrix`, validated inputs and preserved descriptive scores for under-replicated cell types in `compute_differential_downstream`, and raised a clear error on empty positive scores in `signaling_roles_scatter`.
 
 ## [0.2.2] - 2026-12-31
 
