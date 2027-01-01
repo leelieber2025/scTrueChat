@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import numbers
 import warnings
 
 import anndata as ad
@@ -30,8 +29,12 @@ from ._pathway import aggregate_pathways, signaling_roles
 from ._spatial import (
     auto_spatial_ranges,
     auto_spatial_ranges_per_section,
+    is_contact,
+    mean_composition,
     sample_labels,
+    section_ranges,
     spatial_proximity_matrix,
+    warn_single_section,
 )
 
 logger = logging.getLogger(__name__)
@@ -165,6 +168,7 @@ def communicate(
     spatial_range: str | float | tuple[float, float] = "auto",
     sample_key: str | None = None,
     spatial_aggregation: str = "per_sample",
+    min_cells_section: int = 20,
     include_self: bool = False,
     n_perms: int = 0,
     seed: int = 1337,
@@ -245,6 +249,9 @@ def communicate(
         Column in ``adata.obs`` with the tissue section of each cell. Needed when the data hold
         several sections: their coordinates may overlap, and only cells of the same section
         are neighbors.
+    min_cells_section
+        With ``sample_key``, a section counts for a cell-type pair if it holds at least this many
+        cells of both types. Counted sections have equal weight.
     include_self
         Count a cell or spot as its own neighbor.
     n_perms
@@ -328,7 +335,9 @@ def communicate(
         coords = np.asarray(adata.obsm[spatial_key], dtype=np.float64)
         samples = sample_labels(adata, sample_key)
         uniq_secs = np.unique(samples)
-        if spatial_range == "auto":
+        if sample_key is None:
+            warn_single_section()
+        if isinstance(spatial_range, str) and spatial_range == "auto":
             if sample_key is not None and len(uniq_secs) > 1:
                 per_sec_r = auto_spatial_ranges_per_section(coords, samples)
                 c_range: float | dict[int, float] = {k: v[0] for k, v in per_sec_r.items()}
@@ -341,17 +350,9 @@ def communicate(
             else:
                 c_range, s_range = auto_spatial_ranges(coords, samples)
                 spatial_ranges_used = {"contact_range": c_range, "secreted_range": s_range}
-        elif isinstance(spatial_range, numbers.Real):
-            c_range = float(spatial_range)
-            s_range = float(spatial_range)
-            spatial_ranges_used = {"contact_range": c_range, "secreted_range": s_range}
-        elif isinstance(spatial_range, (tuple, list)) and len(spatial_range) == 2:
-            c_range, s_range = float(spatial_range[0]), float(spatial_range[1])
-            spatial_ranges_used = {"contact_range": c_range, "secreted_range": s_range}
         else:
-            raise ValueError(
-                "spatial_range must be 'auto', a positive float, or a (contact, secreted) tuple."
-            )
+            c_range, s_range = section_ranges(coords, spatial_range)
+            spatial_ranges_used = {"contact_range": c_range, "secreted_range": s_range}
         w_contact = spatial_proximity_matrix(
             coords, labels, cell_types, radius=c_range, samples=samples, include_self=include_self
         )
@@ -364,23 +365,26 @@ def communicate(
             sec_means = np.zeros((n_sec, len(cell_types), X.shape[1]), dtype=np.float64)
             sec_present = np.zeros((n_sec, len(cell_types)), dtype=bool)
             sec_w_contact, sec_w_secreted = [], []
+            composition = mean_composition(labels, cell_types, samples)
             for s_k, sec_code in enumerate(uniq_secs):
                 m_s = samples == sec_code
                 c_r = float(c_range[int(sec_code)]) if isinstance(c_range, dict) else float(c_range)
                 s_r = float(s_range[int(sec_code)]) if isinstance(s_range, dict) else float(s_range)
                 sec_w_contact.append(
                     spatial_proximity_matrix(
-                        coords[m_s], labels[m_s], cell_types, radius=c_r, include_self=include_self
+                        coords[m_s], labels[m_s], cell_types, radius=c_r,
+                        include_self=include_self, composition=composition,
                     )
                 )
                 sec_w_secreted.append(
                     spatial_proximity_matrix(
-                        coords[m_s], labels[m_s], cell_types, radius=s_r, include_self=include_self
+                        coords[m_s], labels[m_s], cell_types, radius=s_r,
+                        include_self=include_self, composition=composition,
                     )
                 )
                 for ct_i, ct in enumerate(cell_types):
                     idx_sc = np.flatnonzero(m_s & (labels == ct))
-                    if len(idx_sc) >= min_cells:
+                    if len(idx_sc) >= min_cells_section:
                         sec_means[s_k, ct_i] = np.asarray(X[idx_sc].mean(axis=0)).ravel()
                         sec_present[s_k, ct_i] = True
 
@@ -538,7 +542,7 @@ def communicate(
         if pearson_score is not None:
             data["pearson_resid"] = pearson_score
         if w_contact is not None and w_secreted is not None:
-            is_contact = row.annotation in {"Cell-Cell Contact", "ECM-Receptor"}
+            contact = is_contact(row.annotation)
             if sec_means is not None and sec_present is not None and sec_w_contact is not None and sec_w_secreted is not None:
                 n_sec = sec_means.shape[0]
                 if cofactors:
@@ -553,7 +557,7 @@ def communicate(
                     cf_l_s = cf_r_s = 1.0
                 ls_k = v3b_side_score(sec_means, l_ids, cf_l_s, ref=(l_col, l_row))
                 rs_k = v3b_side_score(sec_means, r_ids, cf_r_s, ref=(r_col, r_row))
-                w_list = sec_w_contact if is_contact else sec_w_secreted
+                w_list = sec_w_contact if contact else sec_w_secreted
                 w_stack = np.stack([wm[s_i, t_i] for wm in w_list], axis=0)  # (n_sec, n_pairs)
                 pres_k = sec_present[:, s_i] & sec_present[:, t_i]
                 sp_k = ls_k[:, s_i] * rs_k[:, t_i] * w_stack
@@ -571,7 +575,7 @@ def communicate(
                     default="detected",
                 )
             else:
-                w_mat = w_contact if is_contact else w_secreted
+                w_mat = w_contact if contact else w_secreted
                 sw = w_mat[s_i, t_i]
                 sp_score = natmi_spec * sw
                 data["spatial_weight"] = sw

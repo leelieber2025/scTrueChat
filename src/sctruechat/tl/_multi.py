@@ -10,7 +10,6 @@ from scipy.stats import norm
 
 from ..db import load_cofactors, load_resource
 from ..db._resource import _infer_species, resolve_resource_name
-from ._diff import _subsampled_means
 from ._expression import (
     adaptive_min_cells,
     complex_coexpr_ok,
@@ -26,8 +25,16 @@ from ._expression import (
 from ._expression import (
     cofactor_factor as _cofactor_factor,
 )
-from ._pathway import aggregate_pathways
+from ._pathway import aggregate_pathways, lr_score
 from ._score import _compute_group_stats
+from ._spatial import is_contact
+from ._units import (
+    check_spatial_args,
+    equal_size_means,
+    group_mean,
+    make_sections,
+    pooled_reference,
+)
 
 
 def compare_multi_conditions(
@@ -48,6 +55,11 @@ def compare_multi_conditions(
     complex_policy: str = "min",
     use_cofactors: bool = True,
     pathway_method: str = "cellchat_sum",
+    spatial_key: str | None = None,
+    spatial_range: str | float | tuple[float, float] = "auto",
+    sample_key: str | None = None,
+    min_cells_section: int = 20,
+    include_self: bool = False,
     n_draws: int = 20,
     seed: int = 1337,
 ) -> dict[str, pd.DataFrame]:
@@ -56,6 +68,10 @@ def compare_multi_conditions(
     Scores all conditions against a single shared pooled reference frame at equal
     cell numbers per cell type (averaged over ``n_draws`` random subsamples) so
     conditions with different cell counts remain directly comparable.
+
+    With ``spatial_key`` and ``sample_key``, tissue sections are scored separately and averaged
+    with equal weight, as in :func:`compare_conditions`: the table gains ``spatial_weight``,
+    ``spatial_score`` and ``n_sections``, and pathways and strengths use ``spatial_score``.
 
     Returns
     -------
@@ -71,6 +87,7 @@ def compare_multi_conditions(
         raise KeyError(f"Column {condition_key!r} not found in adata.obs.")
     if adata.obs[condition_key].isna().any():
         raise ValueError(f"Column {condition_key!r} in adata.obs contains missing (NaN) values.")
+    check_spatial_args(adata, spatial_key, sample_key)
     if n_draws < 1:
         raise ValueError(f"n_draws must be at least 1, got {n_draws}.")
 
@@ -156,26 +173,36 @@ def compare_multi_conditions(
 
     n_cond = len(cond_list)
     sizes = np.array([[len(idx) for idx in grp] for grp in cells], dtype=np.int64)
-    n_equal = np.array(
-        [
-            int(pos.min()) if len(pos := sizes[:, ct_i][sizes[:, ct_i] > 0]) else 0
-            for ct_i in range(n_ct)
-        ],
-        dtype=np.int64,
-    )
-
     rng = np.random.default_rng(seed)
-    means = np.zeros((n_cond, 1 + n_draws, n_ct, len(genes_sorted)), dtype=np.float64)
+    draws, _ = equal_size_means(X_sub, cells, n_draws, rng)
+    full = np.zeros((n_cond, n_ct, len(genes_sorted)), dtype=np.float64)
     props = np.zeros((n_cond, n_ct, len(genes_sorted)), dtype=np.float64)
     for k in range(n_cond):
         for ct_i, idx in enumerate(cells[k]):
             if len(idx):
                 sub = X_sub[idx]
-                means[k, 0, ct_i] = np.asarray(sub.mean(axis=0)).ravel()
-                means[k, 1:, ct_i] = _subsampled_means(sub, int(n_equal[ct_i]), n_draws, rng)
+                full[k, ct_i] = np.asarray(sub.mean(axis=0)).ravel()
                 props[k, ct_i] = np.asarray((sub > 0).mean(axis=0)).ravel()
+    means = np.concatenate([full[:, None], draws], axis=1)
+    means_pool = pooled_reference(full, sizes > 0)
 
-    means_pool = means[:, 0].mean(axis=0)
+    sections = None
+    measured = (sizes[:, :, None] > 0) & (sizes[:, None, :] > 0)  # (n_cond, n_ct, n_ct)
+    if spatial_key is not None:
+        group = np.full(adata.n_obs, -1)
+        for k, c in enumerate(cond_list):
+            group[cond_masks[c]] = k
+        sections = make_sections(
+            adata, X_sub, labels_all, cell_types, group,
+            spatial_key=spatial_key, sample_key=sample_key, spatial_range=spatial_range,
+            include_self=include_self, min_cells_section=min_cells_section,
+            n_draws=n_draws, rng=rng,
+        )  # fmt: skip
+        n_sections = np.stack(
+            [sections.pair_present[sections.group == k].sum(axis=0) for k in range(n_cond)]
+        )
+        measured = n_sections > 0
+
     flat_means = means.reshape(-1, len(genes_sorted))
     lig, rec = lr_expression(means, valid_rows, gene_to_idx, cofactors, complex_policy)
 
@@ -225,7 +252,7 @@ def compare_multi_conditions(
         rp = props[:, :, r_ids].min(axis=2)[:, tgt_idx]
         l_n_pool = np.rint(props[:, :, l_ids].max(axis=2) * sizes).sum(axis=0)[src_idx]
         r_n_pool = np.rint(props[:, :, r_ids].max(axis=2) * sizes).sum(axis=0)[tgt_idx]
-        present = (sizes[:, src_idx] >= min_cells) & (sizes[:, tgt_idx] >= min_cells)
+        present = measured[:, src_idx, tgt_idx]
         seen = (l_spec[:, 0][:, src_idx] > 0) & (r_spec[:, 0][:, tgt_idx] > 0)
         keep_any = (
             (present & seen & (lp >= expr_prop) & (rp >= expr_prop)).any(axis=0)
@@ -245,7 +272,7 @@ def compare_multi_conditions(
 
         row_slices = []
         for k, c in enumerate(cond_list):
-            ok_k = (sizes[k, s_i] >= min_cells) & (sizes[k, t_i] >= min_cells)
+            ok_k = measured[k, s_i, t_i]
             if not ok_k.any():
                 continue
             sk, tk = s_i[ok_k], t_i[ok_k]
@@ -264,6 +291,17 @@ def compare_multi_conditions(
         pooled_ortho = rank_pct(pooled_spec) * rank_pct(pooled_cdf)
         # Percentile ranks assign positive values to zeros; absent signal stays zero.
         pooled_ortho[(pooled_spec <= 0) | (pooled_cdf <= 0)] = 0.0
+
+        if sections is not None:
+            by_section = sections.scores(row, (l_col, l_row), (r_col, r_row), gene_to_idx, cofactors)
+            weight = np.where(
+                sections.pair_present, sections.weights[is_contact(row.annotation)], np.nan
+            )
+            spatial = {
+                "spatial_weight": group_mean(weight, sections.group, n_cond),
+                "spatial_score": group_mean(by_section, sections.group, n_cond),
+                "n_sections": n_sections,
+            }
 
         offset = 0
         for c, sk, tk, lm_s, rm_t, natmi_spec, scseq_cdf, det_k in row_slices:
@@ -287,6 +325,11 @@ def compare_multi_conditions(
                         "scseq_cdf": scseq_cdf,
                         "ortho_score": ortho,
                         "detection": det_k,
+                        **(
+                            {col: v[cond_list.index(c), sk, tk] for col, v in spatial.items()}
+                            if sections is not None
+                            else {}
+                        ),
                     }
                 )
             )
@@ -295,9 +338,9 @@ def compare_multi_conditions(
     for c in cond_list:
         recs = per_cond_records[c]
         if recs:
-            lr_c = pd.concat(recs, ignore_index=True).sort_values(
-                "natmi_spec", ascending=False, ignore_index=True
-            )
+            lr_c = pd.concat(recs, ignore_index=True)
+            score = lr_score(lr_c)
+            lr_c = lr_c.sort_values(score, ascending=False, ignore_index=True)
             pw_c = aggregate_pathways(lr_c, method=pathway_method)
             pw_c.insert(0, "condition", c)
             lr_frames.append(lr_c)
@@ -306,7 +349,7 @@ def compare_multi_conditions(
                 {
                     "condition": c,
                     "n_interactions": float(lr_c["detection"].sum()),
-                    "total_strength": float(lr_c["natmi_spec"].sum()),
+                    "total_strength": float(lr_c[score].sum()),
                     "n_pathways": int((pw_c.groupby("pathway_name")["pathway_score"].sum() > 0).sum()),
                 }
             )

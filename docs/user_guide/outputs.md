@@ -23,6 +23,7 @@ Returns `{"lr": df_lr, "pathway": df_pathway}` (and `"downstream"` when `downstr
 - `*_mean_a/b` and `lr_means_a/b` are computed from all cells; communication scores use equal cell numbers per cell type averaged across `n_draws` subsamples.
 - `detection_a/b` is the fraction of equal-size subsamples in which a pair is detected.
 - `composition` is `"shared"` when both cell types are present in both conditions, and `"a_only"` or `"b_only"` otherwise.
+- With `spatial_key`, adds `spatial_weight_a/b`, `spatial_score_a/b`, `delta_spatial` and `n_sections_a/b`. Pathway scores and donor tests use `spatial_score`. `composition` then tells whether any section of a condition holds both cell types, and pairs measured in neither condition are left out.
 - `scseq_cdf_a/b` is rescaled so that zero expression maps to `0`.
 - With `donor_key` (or `pseudo_replicates`), adds per-edge `pvalue`, `fdr`, `n_donors_a`, `n_donors_b`, `n_paired`, and `test_method` (`paired_t`, `welch_t`, `not_tested`); pairs with too few donors get `NaN`.
 - With `downstream`, `downstream_score`, `downstream_pvalue`, `downstream_fdr`, and `evidence_tier` (`supported`, `suggestive`, `receptor_only`, `downstream_only`, `unmapped`, `none`) are joined to `lr` and `pathway`.
@@ -31,7 +32,7 @@ Returns `{"lr": df_lr, "pathway": df_pathway}` (and `"downstream"` when `downstr
 
 Returns a dictionary with:
 
-- `lr`, `pathway`: per-timepoint paired `score_control`, `score_treated`, `delta_score`, `log2fc_score`, and `composition` (`shared`, `control_only`, `treated_only`, `absent`).
+- `lr`, `pathway`: per-timepoint paired `score_control`, `score_treated`, `delta_score`, `log2fc_score`, and `composition` (`shared`, `control_only`, `treated_only`, `absent`). With `spatial_key` and `sample_key`, sections are scored separately on the shared reference, weighted by proximity, and averaged with equal weight, so `score_control`, `score_treated`, pathways, and donor tests use `spatial_score` (likewise in `compare_multi_conditions`).
 - `pathway_summary`: per-timepoint pathway totals over `shared` pairs, including `n_edges`, `mean_edge_control`, `mean_edge_treated`, and `delta_mean_edge`; with `donor_key` (or `pseudo_replicates`), adds `sem_control`, `sem_treated`, `pvalue`, `fdr`, `interaction_pvalue`, and `interaction_fdr`.
 - `cluster_summary`, `cluster_pathway`: per-timepoint outgoing, incoming, and total signaling changes per cluster (and per cluster × pathway).
 - `summary`, `meta`: per-`(timepoint, group)` counts/strengths and ordered timepoint, cell-type, `replicate_type`, and `edge_scope` metadata.

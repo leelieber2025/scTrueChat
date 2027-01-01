@@ -26,20 +26,16 @@ from ._expression import (
 )
 from ._pathway import aggregate_donor_values, aggregate_pathways
 from ._score import _compute_group_stats
-
-
-def _subsampled_means(
-    X: sp.csr_matrix, n_cells: int, n_draws: int, rng: np.random.Generator
-) -> np.ndarray:
-    """Gene means of ``n_draws`` random subsets of ``n_cells`` rows, ``(n_draws, n_genes)``."""
-    n = X.shape[0]
-    if n == 0 or n == n_cells:
-        mean = np.asarray(X.mean(axis=0)).ravel() if n else np.zeros(X.shape[1])
-        return np.tile(mean, (n_draws, 1))
-    cols = np.concatenate([rng.choice(n, n_cells, replace=False) for _ in range(n_draws)])
-    rows = np.repeat(np.arange(n_draws), n_cells)
-    pick = sp.csr_matrix((np.full(len(rows), 1.0 / n_cells), (rows, cols)), shape=(n_draws, n))
-    return (pick @ X).toarray()
+from ._spatial import is_contact
+from ._units import (
+    check_spatial_args,
+    equal_size_means,
+    group_mean,
+    make_sections,
+    make_units,
+    pooled_reference,
+    section_donors,
+)
 
 
 def _percentile_in(reference: np.ndarray, *values: np.ndarray) -> list[np.ndarray]:
@@ -64,7 +60,7 @@ def _donor_test(a: np.ndarray, b: np.ndarray, paired: bool) -> np.ndarray:
 
 def _add_donor_stats(
     table: pd.DataFrame,
-    values: np.ndarray,
+    values: dict[bool, np.ndarray],
     donors_a: list[str],
     donors_b: list[str],
     *,
@@ -73,14 +69,14 @@ def _add_donor_stats(
     """Add per-edge donor-level ``pvalue``, ``fdr``, and replicate diagnostics.
 
     Evaluates donor availability and pairing on each ``(source, target)`` edge independently
-    so partial missingness on one edge does not distort other edges.
+    so partial missingness on one edge does not distort other edges. ``values`` holds the donor
+    scores for paired (``True``) and unpaired (``False``) tests, equalized within and across
+    donors; both miss the same donors.
     """
-    if paired not in ("auto", True, False):
-        raise ValueError(f"paired must be 'auto', True, or False; got {paired!r}.")
-    values = np.log1p(np.maximum(values, 0.0))
     n_a_tot = len(donors_a)
-    va_all = values[:, :n_a_tot]
-    vb_all = values[:, n_a_tot:]
+    logged = {k: np.log1p(np.maximum(v, 0.0)) for k, v in values.items()}
+    split = {k: (v[:, :n_a_tot], v[:, n_a_tot:]) for k, v in logged.items()}
+    va_all, vb_all = next(iter(split.values()))
 
     b_index = {d: i for i, d in enumerate(donors_b)}
     a_index = {d: i for i, d in enumerate(donors_a)}
@@ -125,7 +121,8 @@ def _add_donor_stats(
             if len(edge_shared) >= 3:
                 ca = [a_index[d] for d in edge_shared]
                 cb = [b_index[d] for d in edge_shared]
-                pvals[idx] = _donor_test(va_all[idx][:, ca], vb_all[idx][:, cb], paired=True)
+                va, vb = split[True]
+                pvals[idx] = _donor_test(va[idx][:, ca], vb[idx][:, cb], paired=True)
                 methods[idx] = "paired_t"
         else:
             # Unpaired Welch t-test: avoid treating partially overlapping donors as independent
@@ -145,7 +142,8 @@ def _add_donor_stats(
                 ind_a = [a_index[d] for d in avail_a]
                 ind_b = [b_index[d] for d in avail_b]
             if len(ind_a) >= 2 and len(ind_b) >= 2:
-                pvals[idx] = _donor_test(va_all[idx][:, ind_a], vb_all[idx][:, ind_b], paired=False)
+                va, vb = split[False]
+                pvals[idx] = _donor_test(va[idx][:, ind_a], vb[idx][:, ind_b], paired=False)
                 methods[idx] = "welch_t"
 
     tested = ~np.isnan(pvals)
@@ -187,6 +185,11 @@ def compare_conditions(
     pathway_method: str | None = "cellchat_sum",
     downstream: str | pd.DataFrame | None = None,
     downstream_tmin: int = 5,
+    spatial_key: str | None = None,
+    spatial_range: str | float | tuple[float, float] = "auto",
+    sample_key: str | None = None,
+    min_cells_section: int = 20,
+    include_self: bool = False,
     n_draws: int = 20,
     seed: int = 1337,
 ) -> dict[str, pd.DataFrame]:
@@ -206,7 +209,13 @@ def compare_conditions(
     - **One shared scale**: ``ortho_score`` is the percentile within the pooled (A + B)
       reference of each interaction, so a global up-regulation is not ranked away.
     - **Equal cell numbers**: scores are averaged over ``n_draws`` random subsets in which
-      each cell type has the same number of cells in both conditions.
+      each cell type has the same number of cells in both conditions. For donor tests, cell
+      numbers are equalized within each donor if the test is paired, else across all donors.
+    - **Reference over present cell types**: a cell type missing in one condition enters the
+      shared reference with its expression in the other one, not as zero.
+    - **Tissue sections**: with ``spatial_key`` and ``sample_key``, every section is scored
+      separately, weighted by the proximity of the two cell types in it, and sections are
+      averaged with equal weight.
 
     Parameters
     ----------
@@ -224,7 +233,8 @@ def compare_conditions(
     test_metric
         ``"natmi_spec"`` (default: tests pooled-reference donor ``natmi_spec``
         and aggregates pathways with ``pathway_method``) or ``"lr_mean"`` (tests
-        donor arithmetic mean expression).
+        donor arithmetic mean expression). With ``spatial_key``, the donor mean of
+        ``spatial_score`` over its sections is tested.
     pseudo_replicates
         Optional integer (e.g. ``3``) for pooled or single-sample datasets without biological
         replicates. Randomly partitions each condition × cell type into ``pseudo_replicates``
@@ -234,6 +244,12 @@ def compare_conditions(
     min_cells
         Minimum cells per cell type and condition. A cell type below it in one condition
         counts as absent there.
+    spatial_key, spatial_range, sample_key, include_self
+        Coordinates in ``adata.obsm``, neighbor range, tissue section and self-neighbors, as in
+        :func:`communicate`. ``sample_key`` is required with ``spatial_key``. ``"auto"`` uses
+        the median range of all sections, so coordinates must share one unit.
+    min_cells_section
+        A section counts for a cell-type pair if it holds at least this many cells of both types.
     n_draws, seed
         Number of cell subsets and random seed.
 
@@ -245,7 +261,10 @@ def compare_conditions(
         fraction of subsets in which the pair is detected. ``composition`` is ``"shared"`` if
         both cell types are present in both conditions, else ``"a_only"`` or ``"b_only"``: such
         differences reflect which cell types are present, not regulation. Here ``scseq_cdf`` is rescaled so
-        that no expression gives 0.
+        that no expression gives 0. Spatial comparisons add ``spatial_weight_a/b``,
+        ``spatial_score_a/b``, ``delta_spatial`` and ``n_sections_a/b``, and pathways
+        aggregate ``spatial_score``. Pairs that no section of a condition can measure are
+        ``"a_only"`` or ``"b_only"``, and pairs without any such section are left out.
     """
     if groupby not in adata.obs.columns:
         raise KeyError(f"Column {groupby!r} not found in adata.obs.")
@@ -257,8 +276,15 @@ def compare_conditions(
         raise ValueError(f"condition_a and condition_b must differ, got {condition_a!r}.")
     if test_metric not in {"natmi_spec", "lr_mean"}:
         raise ValueError(f"Unknown test_metric {test_metric!r}. Choose from 'natmi_spec', 'lr_mean'.")
+    if paired not in ("auto", True, False):
+        raise ValueError(f"paired must be 'auto', True, or False; got {paired!r}.")
     if donor_key is not None and donor_key not in adata.obs.columns:
         raise KeyError(f"Column {donor_key!r} not found in adata.obs.")
+    check_spatial_args(adata, spatial_key, sample_key)
+    if spatial_key is not None and pseudo_replicates is not None:
+        raise ValueError("pseudo_replicates cannot split tissue sections; use donor_key.")
+    if spatial_key is not None and test_metric != "natmi_spec":
+        raise ValueError("Spatial comparisons test spatial_score; test_metric has no effect.")
     if n_draws < 1:
         raise ValueError(f"n_draws must be at least 1, got {n_draws}.")
 
@@ -331,18 +357,19 @@ def compare_conditions(
     gene_to_idx = {g: i for i, g in enumerate(genes)}
     X = X[:, [var_idx[g] for g in genes]].astype(np.float64)
     sizes = [[len(i) for i in c] for c in cells]
-    n_equal = np.array([min(i, j) or max(i, j) for i, j in zip(*sizes)])
     rng = np.random.default_rng(seed)
-    means = np.zeros((2, 1 + n_draws, n_ct, len(genes)))
+    draws, n_equal = equal_size_means(X, cells, n_draws, rng)
+    n_equal = n_equal.max(axis=0)  # the same in both conditions, 0 if absent
+    full = np.zeros((2, n_ct, len(genes)))
     props = np.zeros((2, n_ct, len(genes)))
     for k in range(2):
         for c, idx in enumerate(cells[k]):
             if len(idx):
                 sub = X[idx]
-                means[k, 0, c] = np.asarray(sub.mean(axis=0)).ravel()
-                means[k, 1:, c] = _subsampled_means(sub, int(n_equal[c]), n_draws, rng)
+                full[k, c] = np.asarray(sub.mean(axis=0)).ravel()
                 props[k, c] = np.asarray((sub > 0).mean(axis=0)).ravel()
-    means_pool = means[:, 0].mean(axis=0)
+    means = np.concatenate([full[:, None], draws], axis=1)
+    means_pool = pooled_reference(full, np.array(sizes) > 0)
     flat_means = means.reshape(-1, len(genes))
     lig, rec = lr_expression(means, rows, gene_to_idx, cofactors, complex_policy)
     lig_pool, rec_pool = lr_expression(means_pool, rows, gene_to_idx, cofactors, complex_policy)
@@ -357,6 +384,22 @@ def compare_conditions(
     n_expr_ct_gene = np.rint((props * n_mat[:, :, None]).sum(axis=0))
     glob_n_by_gene = n_expr_ct_gene.sum(axis=0)
     ct_min_expr = adaptive_min_cells(n_mat.sum(axis=0), min_expr_cells)
+
+    group = np.select(in_cond, [0, 1], -1)
+    sections = None
+    if spatial_key is not None:
+        sections = make_sections(
+            adata, X, labels, cell_types, group,
+            spatial_key=spatial_key, sample_key=sample_key, spatial_range=spatial_range,
+            include_self=include_self, min_cells_section=min_cells_section,
+            n_draws=n_draws, rng=rng,
+        )  # fmt: skip
+        n_sections = np.stack([sections.pair_present[sections.group == k].sum(axis=0) for k in (0, 1)])
+        if not n_sections.any():
+            raise ValueError(
+                f"No tissue section holds >= {min_cells_section} cells of two cell types; "
+                "lower min_cells_section."
+            )
 
     records, row_ids, row_refs = [], [], {}
     for i, row in enumerate(rows):
@@ -386,7 +429,7 @@ def compare_conditions(
 
         l_col, l_row, l_ref = v3b_side_ref(means_pool, l_ids, cf_l_pool)
         r_col, r_row, r_ref = v3b_side_ref(means_pool, r_ids, cf_r_pool)
-        row_refs[i] = (l_ids, r_ids, l_col, l_row, r_col, r_row)
+        row_refs[i] = ((l_col, l_row), (r_col, r_row))
         l_spec = v3b_side_score(means, l_ids, cf_l, ref=(l_col, l_row))
         r_spec = v3b_side_score(means, r_ids, cf_r, ref=(r_col, r_row))
 
@@ -400,6 +443,8 @@ def compare_conditions(
             & (l_n_pool >= ct_min_expr[all_s])
             & (r_n_pool >= ct_min_expr[all_t])
         )
+        if sections is not None:
+            keep &= n_sections.any(axis=0)[all_s, all_t]
         if not keep.any():
             continue
         s, t = all_s[keep], all_t[keep]
@@ -428,6 +473,17 @@ def compare_conditions(
             data[f"scseq_cdf_{suffix}"] = cdf[k].mean(axis=0)
             data[f"ortho_score_{suffix}"] = ortho[k].mean(axis=0)
             data[f"detection_{suffix}"] = (spec[k] > 0).mean(axis=0)
+        if sections is not None:
+            by_section = sections.scores(row, *row_refs[i], gene_to_idx, cofactors)
+            weight = np.where(
+                sections.pair_present, sections.weights[is_contact(row.annotation)], np.nan
+            )
+            for name, unit_values in (("spatial_weight", weight), ("spatial_score", by_section)):
+                per_condition = np.nan_to_num(group_mean(unit_values, sections.group, 2))
+                for k, suffix in enumerate("ab"):
+                    data[f"{name}_{suffix}"] = per_condition[k, s, t]
+            for k, suffix in enumerate("ab"):
+                data[f"n_sections_{suffix}"] = n_sections[k, s, t]
         data["log2fc_mean"] = np.diff(np.log2(pair_mean).mean(axis=1), axis=0)[0]
         data["log2fc_ligand"] = lfc_lig
         records.append(pd.DataFrame(data))
@@ -439,15 +495,23 @@ def compare_conditions(
     lr["delta_spec"] = lr["natmi_spec_b"] - lr["natmi_spec_a"]
     lr["delta_ortho"] = lr["ortho_score_b"] - lr["ortho_score_a"]
 
-    # Whether both cell types of a pair are present in both conditions
-    absent = [{c for c, k in zip(cell_types, size) if k == 0} for size in sizes]
-    not_a, not_b = (lr["source"].isin(x) | lr["target"].isin(x) for x in absent)
+    main, delta = "natmi_spec", "delta_spec"
+    if sections is not None:
+        main, delta = "spatial_score", "delta_spatial"
+        lr[delta] = lr["spatial_score_b"] - lr["spatial_score_a"]
+
+    # Whether a pair can be measured in both conditions
+    if sections is not None:
+        not_a, not_b = lr["n_sections_a"] == 0, lr["n_sections_b"] == 0
+    else:
+        absent = [{c for c, k in zip(cell_types, size) if k == 0} for size in sizes]
+        not_a, not_b = (lr["source"].isin(x) | lr["target"].isin(x) for x in absent)
     lr["composition"] = np.select([not_a, not_b], ["b_only", "a_only"], "shared")
 
     pathway = None
     pw_keys = ["source", "target", "pathway_name"]
     if pathway_method is not None:
-        score_cols = ["natmi_spec", "scseq_cdf", "ortho_score"]
+        score_cols = list(dict.fromkeys([main, "natmi_spec", "scseq_cdf", "ortho_score"]))
         per_condition = [
             aggregate_pathways(
                 lr[pw_keys].join(lr[[f"{c}_{x}" for c in score_cols]].set_axis(score_cols, axis=1)),
@@ -466,11 +530,11 @@ def compare_conditions(
         pathway["delta_spec"] = pathway["natmi_spec_b"] - pathway["natmi_spec_a"]
 
     if donor_key is not None or pseudo_replicates is not None:
+        # Cells are split into units (donors or sections); each unit belongs to one donor
+        eff_paired, unit_min = paired, min_cells
         if donor_key is not None:
             donor = adata.obs[donor_key].astype(str).to_numpy()
-            valid_d = adata.obs[donor_key].notna().to_numpy()
-            donors = [sorted(set(donor[m & valid_d])) for m in in_cond]
-            eff_paired = paired
+            unit_group = np.where(adata.obs[donor_key].notna(), group, -1)
         else:
             warnings.warn(
                 f"Using {pseudo_replicates} random pseudo-replicates per condition × cell type; "
@@ -478,61 +542,69 @@ def compare_conditions(
                 UserWarning,
                 stacklevel=2,
             )
-            arm_pref = np.where(in_cond[0], "a", np.where(in_cond[1], "b", "o")).astype(object)
-            gk = arm_pref + "|" + labels.astype(object)
-            donor = assign_pseudo_replicates(gk, int(pseudo_replicates), seed=seed, arm_prefixes=arm_pref)
-            donors = [sorted(set(donor[m])) for m in in_cond]
+            arm_pref = np.array(["a", "b", "o"], dtype=object)[group]
+            donor = assign_pseudo_replicates(
+                arm_pref + "|" + labels.astype(object),
+                int(pseudo_replicates), seed=seed, arm_prefixes=arm_pref,
+            )  # fmt: skip
+            unit_group = group
+            unit_min = max(2, min_cells // int(pseudo_replicates))
             eff_paired = False
-        n_d_tot = len(donors[0]) + len(donors[1])
-        donor_means = np.full((n_d_tot, n_ct, len(genes)), np.nan)
-        eff_min = min_cells if donor_key is not None else max(2, min_cells // int(pseudo_replicates))
-        for d, (k, name) in enumerate((k, x) for k in range(2) for x in donors[k]):
-            for c, idx in enumerate(cells[k]):
-                idx = idx[donor[idx] == name]
-                if len(idx) >= eff_min:
-                    donor_means[d, c] = np.asarray(X[idx].mean(axis=0)).ravel()
+        unit_names = donor
+        if sections is not None:
+            unit_names, unit_group = adata.obs[sample_key].astype(str).to_numpy(), group
+            unit_min = min_cells_section
+
+        def split_units(block):
+            return make_units(
+                X, labels, cell_types, unit_group, unit_names, unit_min, n_draws, rng, block
+            )
+
+        # Unpaired tests need equal cell numbers in all donors, paired tests within each donor
+        units = {}
+        if eff_paired is not True:
+            units[False] = sections if sections is not None else split_units(None)
+        shared = set(donor[unit_group == 0]) & set(donor[unit_group == 1])
+        if eff_paired is True or (eff_paired == "auto" and len(shared) >= 3):
+            units[True] = split_units(donor)
+            if sections is not None:
+                units[True].weights = sections.weights
+        first = next(iter(units.values()))
+        unit_donor = first.name
+        if sections is not None:
+            unit_donor = section_donors(sections, adata, sample_key, donor_key)
+        # Average the units of each donor; donors are independent within a condition
+        keys = sorted({(int(k), d) for k, d in zip(first.group, unit_donor) if d is not None})
+        donors = [[d for k, d in keys if k == side] for side in (0, 1)]
+        code = np.array(
+            [keys.index((int(k), d)) if d is not None else -1 for k, d in zip(first.group, unit_donor)]
+        )
         ids = np.concatenate(row_ids)
-        code = {c: j for j, c in enumerate(cell_types)}
-        src, tgt = lr["source"].map(code).to_numpy(int), lr["target"].map(code).to_numpy(int)
-        if test_metric == "lr_mean":
-            d_lig, d_rec = lr_expression(donor_means, rows, gene_to_idx, cofactors, complex_policy)
-            values = 0.5 * (d_lig[ids, :, src] + d_rec[ids, :, tgt])
-        else:
-            d_pres = ~np.isnan(donor_means[:, :, 0])  # (n_d_tot, n_ct)
-            d_safe = np.nan_to_num(donor_means, nan=0.0)
-            flat_d = d_safe.reshape(-1, len(genes))
-            values = np.full((len(lr), n_d_tot), np.nan, dtype=np.float64)
-            for i_row in np.unique(ids):
-                l_ids, r_ids, l_col, l_row, r_col, r_row = row_refs[int(i_row)]
-                row_obj = rows[int(i_row)]
-                if cofactors:
-                    cf_l_d = cofactor_factor(
-                        flat_d, gene_to_idx, cofactors, row_obj.agonist, row_obj.antagonist
-                    ).reshape(n_d_tot, n_ct)
-                    cf_r_d = cofactor_factor(
-                        flat_d, gene_to_idx, cofactors, row_obj.co_A_receptor, row_obj.co_I_receptor
-                    ).reshape(n_d_tot, n_ct)
+        ct_code = {c: j for j, c in enumerate(cell_types)}
+        src = lr["source"].map(ct_code).to_numpy(int)
+        tgt = lr["target"].map(ct_code).to_numpy(int)
+        values = {k: np.empty((len(lr), len(keys))) for k in units}
+        for i in np.unique(ids):
+            at = np.flatnonzero(ids == i)
+            for k, u in units.items():
+                if test_metric == "lr_mean":
+                    by_unit = u.lr_means(rows[i], gene_to_idx, cofactors, complex_policy)
                 else:
-                    cf_l_d = cf_r_d = 1.0
-                ls_d = v3b_side_score(d_safe, l_ids, cf_l_d, ref=(l_col, l_row))  # (n_d_tot, n_ct)
-                rs_d = v3b_side_score(d_safe, r_ids, cf_r_d, ref=(r_col, r_row))  # (n_d_tot, n_ct)
-                m_rows = np.flatnonzero(ids == i_row)
-                s_m, t_m = src[m_rows], tgt[m_rows]
-                sc_m = (ls_d[:, s_m] * rs_d[:, t_m]).T  # (len(m_rows), n_d_tot)
-                ok_m = (d_pres[:, s_m] & d_pres[:, t_m]).T
-                values[m_rows] = np.where(ok_m, sc_m, np.nan)
+                    by_unit = u.scores(rows[i], *row_refs[i], gene_to_idx, cofactors)
+                values[k][at] = group_mean(by_unit, code, len(keys))[:, src[at], tgt[at]].T
         lr = _add_donor_stats(lr, values, *donors, paired=eff_paired)
         if pathway is not None:
             pw_agg_method = pathway_method if test_metric == "natmi_spec" else "mean"
             pw_idx_map = lr.groupby(pw_keys, observed=True).indices
-            pw_vals = np.full((len(pathway), n_d_tot), np.nan, dtype=np.float64)
+            pw_vals = {k: np.full((len(pathway), len(keys)), np.nan) for k in values}
             for p_i, key_tup in enumerate(zip(pathway["source"], pathway["target"], pathway["pathway_name"])):
                 row_pos = pw_idx_map.get(key_tup)
                 if row_pos is not None and len(row_pos) > 0:
-                    pw_vals[p_i] = aggregate_donor_values(values[row_pos], pw_agg_method)
+                    for k, v in values.items():
+                        pw_vals[k][p_i] = aggregate_donor_values(v[row_pos], pw_agg_method)
             pathway = _add_donor_stats(pathway, pw_vals, *donors, paired=eff_paired)
 
-    result = {"lr": lr.sort_values("delta_spec", key=np.abs, ascending=False, ignore_index=True)}
+    result = {"lr": lr.sort_values(delta, key=np.abs, ascending=False, ignore_index=True)}
     if pathway is not None:
         result["pathway"] = pathway.sort_values(
             "delta_pathway", key=np.abs, ascending=False, ignore_index=True
@@ -575,7 +647,7 @@ def compare_conditions(
                 ds_df.sort_values("downstream_score", key=np.abs, ascending=False)
                 .drop_duplicates(subset=["target", "pathway_name"])[ds_cols]
             )
-            for tbl_key, delta_col in (("lr", "delta_spec"), ("pathway", "delta_pathway")):
+            for tbl_key, delta_col in (("lr", delta), ("pathway", "delta_pathway")):
                 if tbl_key not in result:
                     continue
                 if tbl_key == "lr" and ligand_level:

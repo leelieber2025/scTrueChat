@@ -119,15 +119,26 @@ cuts off the exact expressing subpopulation, dropping ~50% of true responses.
   (`delta_spec`) so global expression shifts are not cancelled by row
   normalization. To keep sparse receptors without an expression cutoff, every pair
   detected in either condition is scored in both, on percentiles of a shared pooled
-  (A + B) reference that reach 0 continuously as expression does. Scores are averaged
+  (A + B) reference that reach 0 continuously as expression does. A cell type missing in one
+  condition enters the reference with its expression in the other, so its absence does not
+  rescale the remaining scores. Scores are averaged
   over random subsets with equal cell numbers per cell type (`n_draws`), because more
   cells alone detect more sparse genes.
-- **Donor tests**: a donor with too few cells of a cell type is missing for its pairs,
-  not zero. Pairs with too few measured donors get `NaN`.
+- **Donor tests**: `sqrt(mean)` of a sparse gene is biased towards 0 in small samples, so
+  samples with fewer cells would otherwise look less active. Donors are therefore scored at
+  equal cell numbers per cell type. Paired tests equalize the samples of each donor only, which
+  keeps most cells. Unpaired tests draw all donors down to the one with the fewest cells above
+  `min_cells`, so a few small donors limit their power; raise `min_cells` to leave such donors
+  out. A donor with too few cells of a cell type is missing for its pairs, not zero. Pairs with too few measured donors get `NaN`.
 - **Spatial data**: a pair's weight compares how often the two cell types are neighbors with
-  random mixing: 0 never, 0.5 as in random mixing, towards 1 when enriched. With several
+  random mixing: 0 never, 0.5 as in random mixing, towards 1 when enriched. Neighbors are
+  counted per possible pair of cells and compared with a tissue of fixed reference composition,
+  so the weight does not depend on how many cells were captured or on which other cell types a
+  section holds. With several
   tissue sections, pass `sample_key`; neighbors and random mixing are then evaluated within
-  sections.
+  sections. Each section with at least `min_cells_section` cells of both types has equal weight,
+  because sections, like donors, are replicates. Comparisons between conditions combine this
+  with the shared reference, equal cell numbers and donor tests.
 - **Data-driven cascades**: with `diff_lr`, `infer_cascades` keeps `S -L1-> Y -L2-> X` if the
   first hop is stronger in condition B and `Y` upregulates `L2`. Both changes occur together;
   this does not show that `L1` induces `L2`.

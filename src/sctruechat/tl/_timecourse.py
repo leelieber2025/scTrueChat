@@ -20,9 +20,17 @@ from ._expression import (
     global_subunit_expr_ok,
     resolve_expression_matrix,
     v3b_side_ref,
-    v3b_side_score,
 )
 from ._multi import compare_multi_conditions
+from ._pathway import lr_score
+from ._units import (
+    check_spatial_args,
+    group_mean,
+    make_sections,
+    make_units,
+    pooled_reference,
+    section_donors,
+)
 
 _LOG2FC_EPS = 1e-2
 
@@ -127,6 +135,17 @@ def _empty_timecourse_tables() -> dict[str, pd.DataFrame]:
     }
 
 
+def _n_paired(df: pd.DataFrame, control: str, treated: str) -> int:
+    """Number of donors with a score in both groups."""
+    donors = [set(df.loc[df["group"] == g, "donor"]) for g in (control, treated)]
+    return len(donors[0] & donors[1])
+
+
+def _repeated_donors(df: pd.DataFrame) -> bool:
+    """Whether any donor is measured at several timepoints."""
+    return bool((df.groupby("donor", observed=True)["timepoint"].nunique() >= 2).any())
+
+
 def _interaction_f_pvalue(df: pd.DataFrame, timepoints: list[str], treated: str) -> float:
     """Two-way OLS F-test for time × treatment interaction on log1p(pathway_score).
 
@@ -148,15 +167,13 @@ def _interaction_f_pvalue(df: pd.DataFrame, timepoints: list[str], treated: str)
         [(sub["timepoint"].to_numpy() == tp).astype(np.float64) for tp in tps_present[1:]]
     )
     cols = [np.ones(n), g, t_dummies]
-    if "donor" in sub.columns:
-        tp_per_donor = sub.groupby("donor", observed=True)["timepoint"].nunique()
-        if (tp_per_donor >= 2).any():
-            donors_u = sorted(sub["donor"].unique().tolist())
-            if len(donors_u) >= 2:
-                d_dummies = np.column_stack(
-                    [(sub["donor"].to_numpy() == d).astype(np.float64) for d in donors_u[1:]]
-                )
-                cols.append(d_dummies)
+    if "donor" in sub.columns and _repeated_donors(sub):
+        donors_u = sorted(sub["donor"].unique().tolist())
+        if len(donors_u) >= 2:
+            d_dummies = np.column_stack(
+                [(sub["donor"].to_numpy() == d).astype(np.float64) for d in donors_u[1:]]
+            )
+            cols.append(d_dummies)
     X_red = np.column_stack(cols)
     X_full = np.column_stack([X_red, t_dummies * g[:, None]])
     rank_red = int(np.linalg.matrix_rank(X_red))
@@ -181,6 +198,7 @@ def _compute_donor_stats_fast(
     groupby: str,
     time_key: str,
     group_key: str,
+    donor_key: str | None,
     donor_labels: np.ndarray,
     donor_valid: np.ndarray,
     timepoints: list[str],
@@ -198,14 +216,20 @@ def _compute_donor_stats_fast(
     species: str | None,
     annotation: str | list[str] | None,
     use_cofactors: bool,
+    min_cells: int,
     min_cells_donor: int,
     min_expr_cells: int,
     pathway_method: str,
+    n_draws: int,
+    seed: int,
+    spatial: dict,
     edge_scope: str = "within_timepoint",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Compute full-cell donor pathway scores on the shared pooled reference (no downsampling).
+    """Compute donor pathway scores on the shared pooled reference.
 
-    Donors missing a required shared cell type (< min_cells_donor) receive NaN rather than 0.
+    Donors (or, with ``spatial``, tissue sections, then averaged per donor) are scored at equal
+    cell numbers: within each donor for paired and repeated-measures tests, else across all
+    donors. Donors that cannot measure a required cell-type pair receive NaN rather than 0.
     Also adds per-pathway ``interaction_pvalue`` and ``interaction_fdr`` (time × treatment).
     """
     X_all, var_names, _ = resolve_expression_matrix(
@@ -255,105 +279,87 @@ def _compute_donor_stats_fast(
             m_cg = (t_arr == tp) & (g_arr == grp) & valid_gb
             for ct_i, ct in enumerate(cell_types):
                 idx = np.flatnonzero(m_cg & (ct_arr == ct))
-                if len(idx) >= min_cells_donor:
+                if len(idx) >= min_cells:
                     sub = X_sub[idx]
                     cond_means[c_i, ct_i] = np.asarray(sub.mean(axis=0)).ravel()
                     cond_props[c_i, ct_i] = np.asarray((sub > 0).mean(axis=0)).ravel()
                     cond_sizes[c_i, ct_i] = len(idx)
             c_i += 1
-    means_pool = cond_means.mean(axis=0)
+    means_pool = pooled_reference(cond_means, cond_sizes > 0)
     n_expr_ct_gene = np.rint((cond_props * cond_sizes[:, :, None]).sum(axis=0))
     glob_n_by_gene = n_expr_ct_gene.sum(axis=0)
     ct_min_expr = adaptive_min_cells(cond_sizes.sum(axis=0), min_expr_cells)
 
-    # Per-(tp, group, donor) full-cell means; missing cell types stay NaN
-    donor_keys: list[tuple[str, str, str]] = []
-    donor_means_list: list[np.ndarray] = []
-    donor_present_list: list[np.ndarray] = []
-    for tp in timepoints:
-        for grp in (control, treated):
-            m_cg = (t_arr == tp) & (g_arr == grp) & valid_gb & donor_valid
-            for d in sorted(pd.unique(donor_labels[m_cg])):
-                m_d = m_cg & (donor_labels == d)
-                d_mean = np.zeros((n_ct, len(genes_sorted)), dtype=np.float64)
-                d_pres = np.zeros(n_ct, dtype=bool)
-                for ct_i, ct in enumerate(cell_types):
-                    idx = np.flatnonzero(m_d & (ct_arr == ct))
-                    if len(idx) >= min_cells_donor:
-                        d_mean[ct_i] = np.asarray(X_sub[idx].mean(axis=0)).ravel()
-                        d_pres[ct_i] = True
-                if d_pres.any():
-                    donor_keys.append((tp, grp, str(d)))
-                    donor_means_list.append(d_mean)
-                    donor_present_list.append(d_pres)
-
-    if len(donor_keys) < 2:
+    # One unit per (timepoint, group, donor), or per tissue section
+    arms = [(tp, grp) for tp in timepoints for grp in (control, treated)]
+    arm = np.full(adata.n_obs, -1)
+    for k, (tp, grp) in enumerate(arms):
+        arm[(t_arr == tp) & (g_arr == grp) & valid_gb & donor_valid] = k
+    rng = np.random.default_rng(seed)
+    unit_names, unit_min = donor_labels, min_cells_donor
+    if spatial:
+        units = make_sections(
+            adata, X_sub, ct_arr, cell_types, arm, n_draws=n_draws, rng=rng, **spatial
+        )
+        unit_donor = section_donors(units, adata, spatial["sample_key"], donor_key)
+        unit_names = adata.obs[spatial["sample_key"]].astype(str).to_numpy()
+        unit_min = spatial["min_cells_section"]
+    else:
+        units = make_units(X_sub, ct_arr, cell_types, arm, unit_names, unit_min, n_draws, rng)
+        unit_donor = units.name
+    unit_keys = [(int(k), d) for k, d in zip(units.group, unit_donor)]
+    code_keys = sorted(set(unit_keys))
+    unit_code = np.array([code_keys.index(k) for k in unit_keys], dtype=np.int64)
+    n_d = len(code_keys)
+    pair_pres = np.zeros((n_d, n_ct, n_ct), dtype=bool)  # measured by the donor
+    np.logical_or.at(pair_pres, unit_code, units.pair_present)
+    donor_keys = [(*arms[k], d) for k, d in code_keys]
+    if n_d < 2:
         return pathway_summary, cluster_summary
+    # Tests within donors need equal cell numbers only within each donor
+    schemes = {False: units}
+    if len({d for _, d in code_keys}) < n_d:
+        schemes[True] = make_units(
+            X_sub, ct_arr, cell_types, arm, unit_names, unit_min, n_draws, rng, donor_labels
+        )
+        schemes[True].weights = units.weights
 
-    d_means = np.stack(donor_means_list, axis=0)  # (n_donors_tot, n_ct, n_genes)
-    d_pres = np.stack(donor_present_list, axis=0)  # (n_donors_tot, n_ct)
-    n_d = len(donor_keys)
-    flat_d = d_means.reshape(-1, len(genes_sorted))
-
-    # Determine donor-testable cell types per timepoint (>= 2 Control & >= 2 Treated donors)
-    # so one rare cell type never wipes out p-values and cluster SEMs for all other cell types.
-    testable_cts_by_tp: dict[str, set[str]] = {}
+    # Cell-type pairs measured by >= 2 donors per arm at each timepoint, so that one rare
+    # cell type never removes the tests and cluster SEMs of all others.
+    donor_arm = np.array([k for k, _ in code_keys])
+    testable: dict[str, np.ndarray] = {}
     for tp in timepoints:
-        sh = shared_cts_by_tp.get(tp, set())
-        idx_c = [i for i, (t, g, _) in enumerate(donor_keys) if t == tp and g == control]
-        idx_t = [i for i, (t, g, _) in enumerate(donor_keys) if t == tp and g == treated]
-        ok_cts: set[str] = set()
-        dropped_cts: list[str] = []
-        for ct in sorted(sh):
-            ci = ct_to_i[ct]
-            nc = int(d_pres[idx_c, ci].sum()) if idx_c else 0
-            nt = int(d_pres[idx_t, ci].sum()) if idx_t else 0
-            if nc >= 2 and nt >= 2:
-                ok_cts.add(ct)
-            else:
-                dropped_cts.append(ct)
+        in_shared = np.isin(cell_types, sorted(shared_cts_by_tp.get(tp, set())))
+        ok = in_shared[:, None] & in_shared[None, :]
+        for grp in (control, treated):
+            ok = ok & (pair_pres[donor_arm == arms.index((tp, grp))].sum(axis=0) >= 2)
+        dropped_cts = [cell_types[i] for i in np.flatnonzero(in_shared & ~ok.any(axis=1))]
         if dropped_cts:
             warnings.warn(
                 f"Timepoint {tp!r}: excluding rare cell type(s) {dropped_cts} from donor-level "
-                "pathway tests and cluster SEMs (fewer than 2 donors per arm with >= min_cells).",
+                "pathway tests and cluster SEMs (fewer than 2 donors per arm with enough cells).",
                 UserWarning,
                 stacklevel=3,
             )
-        testable_cts_by_tp[tp] = ok_cts
-    if edge_scope == "global_shared" and testable_cts_by_tp:
-        g_test = set.intersection(*testable_cts_by_tp.values())
-        testable_cts_by_tp = {tp: set(g_test) for tp in timepoints}
+        testable[tp] = ok
+    if edge_scope == "global_shared":
+        everywhere = np.logical_and.reduce(list(testable.values()))
+        testable = dict.fromkeys(timepoints, everywhere)
 
-    # Map each pathway to its donor-testable shared (source_idx, target_idx) pairs per timepoint
-    pw_shared_edges: dict[tuple[str, str], np.ndarray] = {}
-    pw_shared_cts: dict[tuple[str, str], np.ndarray] = {}
-    # Map each (tp, interaction_name) to its exact kept (source, target) boolean mask so
-    # donor aggregation NEVER re-introduces LR-edges filtered out in the main pass.
-    valid_lr_mask: dict[tuple[str, str], np.ndarray] = {}
-    pw_shared_edges: dict[tuple[str, str], np.ndarray] = {}
-    pw_shared_cts: dict[tuple[str, str], np.ndarray] = {}
+    # Edges kept in the main pass, so donor scores never bring back filtered interactions
+    def _edge_masks(key: str) -> dict[tuple[str, str], np.ndarray]:
+        masks = {}
+        for (tp, name), grp_df in shared_lr.groupby(["timepoint", key], observed=True):
+            mask = np.zeros((n_ct, n_ct), dtype=bool)
+            mask[grp_df["source"].map(ct_to_i), grp_df["target"].map(ct_to_i)] = True
+            mask &= testable[tp]
+            if mask.any():
+                masks[(tp, name)] = mask
+        return masks
+
     shared_lr = lr_df.loc[lr_df["composition"] == "shared"]
-    for (tp, inter), grp_df in shared_lr.groupby(["timepoint", "interaction_name"], observed=True):
-        ok_cts = testable_cts_by_tp.get(tp, set())
-        grp_ok = grp_df.loc[grp_df["source"].isin(ok_cts) & grp_df["target"].isin(ok_cts)]
-        if grp_ok.empty:
-            continue
-        mask = np.zeros((n_ct, n_ct), dtype=bool)
-        s_arr = grp_ok["source"].map(ct_to_i).to_numpy(dtype=np.int64)
-        t_arr_i = grp_ok["target"].map(ct_to_i).to_numpy(dtype=np.int64)
-        mask[s_arr, t_arr_i] = True
-        valid_lr_mask[(tp, inter)] = mask
-
-    for (tp, pw), grp_df in shared_lr.groupby(["timepoint", "pathway_name"], observed=True):
-        ok_cts = testable_cts_by_tp.get(tp, set())
-        grp_ok = grp_df.loc[grp_df["source"].isin(ok_cts) & grp_df["target"].isin(ok_cts)]
-        if grp_ok.empty:
-            continue
-        pairs = grp_ok[["source", "target"]].drop_duplicates()
-        s_arr = pairs["source"].map(ct_to_i).to_numpy(dtype=np.int64)
-        t_arr_i = pairs["target"].map(ct_to_i).to_numpy(dtype=np.int64)
-        pw_shared_edges[(tp, pw)] = np.column_stack([s_arr, t_arr_i])
-        pw_shared_cts[(tp, pw)] = np.unique(np.concatenate([s_arr, t_arr_i]))
+    valid_lr_mask = _edge_masks("interaction_name")
+    pw_mask = _edge_masks("pathway_name")
 
     # Group interactions by pathway so we only allocate ONE (n_d, n_ct, n_ct) array at a time
     # (avoids O(n_d * n_pw * n_ct^2) memory) and support sum / cellchat_sum / mean / max / noisy_or.
@@ -362,117 +368,113 @@ def _compute_donor_stats_fast(
         rows_by_pw.setdefault(row.pathway_name, []).append(row)
 
     donor_tps = [tp for tp, _, _ in donor_keys]
-    pw_d_rows = []
-    cl_tot_mat = np.zeros((n_d, n_ct, n_ct), dtype=np.float64)
 
-    for pw, pw_rows in sorted(rows_by_pw.items()):
-        if pathway_method == "noisy_or":
-            acc = np.ones((n_d, n_ct, n_ct), dtype=np.float64)
-        elif pathway_method == "max":
-            acc = np.zeros((n_d, n_ct, n_ct), dtype=np.float64)
-        else:
-            acc = np.zeros((n_d, n_ct, n_ct), dtype=np.float64)
-        cnt = np.zeros((n_d, n_ct, n_ct), dtype=np.int32)
+    def donor_tables(units) -> tuple[pd.DataFrame, pd.DataFrame]:
+        pw_d_rows = []
+        cl_tot_mat = np.zeros((n_d, n_ct, n_ct), dtype=np.float64)
 
-        for row in pw_rows:
-            l_ids = [gene_to_idx[g] for g in row.ligand_subunits]
-            r_ids = [gene_to_idx[g] for g in row.receptor_subunits]
-            if not global_subunit_expr_ok(glob_n_by_gene, l_ids, r_ids, min_expr_cells):
-                continue
-            if not complex_coexpr_ok(n_expr_ct_gene, l_ids, ct_min_expr) or not complex_coexpr_ok(
-                n_expr_ct_gene, r_ids, ct_min_expr
-            ):
-                continue
-            if cofactors:
-                cf_l_pool = cofactor_factor(
-                    means_pool, gene_to_idx, cofactors, row.agonist, row.antagonist
-                )
-                cf_r_pool = cofactor_factor(
-                    means_pool, gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
-                )
-                cf_l = cofactor_factor(
-                    flat_d, gene_to_idx, cofactors, row.agonist, row.antagonist
-                ).reshape(n_d, n_ct)
-                cf_r = cofactor_factor(
-                    flat_d, gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
-                ).reshape(n_d, n_ct)
+        for pw, pw_rows in sorted(rows_by_pw.items()):
+            if pathway_method == "noisy_or":
+                acc = np.ones((n_d, n_ct, n_ct), dtype=np.float64)
+            elif pathway_method == "max":
+                acc = np.zeros((n_d, n_ct, n_ct), dtype=np.float64)
             else:
-                cf_l_pool = cf_r_pool = cf_l = cf_r = 1.0
+                acc = np.zeros((n_d, n_ct, n_ct), dtype=np.float64)
+            cnt = np.zeros((n_d, n_ct, n_ct), dtype=np.int32)
 
-            l_col, l_row, _ = v3b_side_ref(means_pool, l_ids, cf_l_pool)
-            r_col, r_row, _ = v3b_side_ref(means_pool, r_ids, cf_r_pool)
-            if l_row <= 0 or r_row <= 0:
-                continue
-            l_s = v3b_side_score(d_means, l_ids, cf_l, ref=(l_col, l_row))  # (n_d, n_ct)
-            r_s = v3b_side_score(d_means, r_ids, cf_r, ref=(r_col, r_row))  # (n_d, n_ct)
-            pair_s = l_s[:, :, None] * r_s[:, None, :]  # (n_d, n_ct, n_ct)
-
-            for d_i, tp in enumerate(donor_tps):
-                m_edge = valid_lr_mask.get((tp, row.interaction_name))
-                if m_edge is None:
+            for row in pw_rows:
+                l_ids = [gene_to_idx[g] for g in row.ligand_subunits]
+                r_ids = [gene_to_idx[g] for g in row.receptor_subunits]
+                if not global_subunit_expr_ok(glob_n_by_gene, l_ids, r_ids, min_expr_cells):
                     continue
-                vals_d = np.where(m_edge, pair_s[d_i], 0.0)
-                if pathway_method == "noisy_or":
-                    acc[d_i] *= 1.0 - np.where(m_edge, np.clip(pair_s[d_i], 0.0, 1.0), 0.0)
-                elif pathway_method == "max":
-                    acc[d_i] = np.maximum(acc[d_i], vals_d)
+                if not complex_coexpr_ok(n_expr_ct_gene, l_ids, ct_min_expr) or not complex_coexpr_ok(
+                    n_expr_ct_gene, r_ids, ct_min_expr
+                ):
+                    continue
+                if cofactors:
+                    cf_l_pool = cofactor_factor(
+                        means_pool, gene_to_idx, cofactors, row.agonist, row.antagonist
+                    )
+                    cf_r_pool = cofactor_factor(
+                        means_pool, gene_to_idx, cofactors, row.co_A_receptor, row.co_I_receptor
+                    )
                 else:
-                    acc[d_i] += vals_d
-                cnt[d_i] += m_edge.astype(np.int32)
+                    cf_l_pool = cf_r_pool = 1.0
 
-        if pathway_method == "noisy_or":
-            pw_mat = np.where(cnt > 0, 1.0 - acc, 0.0)
-        elif pathway_method == "mean":
-            pw_mat = np.where(cnt > 0, acc / np.maximum(cnt, 1), 0.0)
-        else:
-            pw_mat = acc
+                l_col, l_row, _ = v3b_side_ref(means_pool, l_ids, cf_l_pool)
+                r_col, r_row, _ = v3b_side_ref(means_pool, r_ids, cf_r_pool)
+                if l_row <= 0 or r_row <= 0:
+                    continue
+                by_unit = units.scores(row, (l_col, l_row), (r_col, r_row), gene_to_idx, cofactors)
+                pair_s = np.nan_to_num(group_mean(by_unit, unit_code, n_d))  # (n_d, n_ct, n_ct)
 
-        cl_tot_mat += pw_mat
+                for d_i, tp in enumerate(donor_tps):
+                    m_edge = valid_lr_mask.get((tp, row.interaction_name))
+                    if m_edge is None:
+                        continue
+                    vals_d = np.where(m_edge, pair_s[d_i], 0.0)
+                    if pathway_method == "noisy_or":
+                        acc[d_i] *= 1.0 - np.where(m_edge, np.clip(pair_s[d_i], 0.0, 1.0), 0.0)
+                    elif pathway_method == "max":
+                        acc[d_i] = np.maximum(acc[d_i], vals_d)
+                    else:
+                        acc[d_i] += vals_d
+                    cnt[d_i] += m_edge.astype(np.int32)
 
-        for d_i, (tp, grp, donor) in enumerate(donor_keys):
-            edges = pw_shared_edges.get((tp, pw))
-            if edges is None or len(edges) == 0:
-                continue
-            req_cts = pw_shared_cts[(tp, pw)]
-            if not d_pres[d_i, req_cts].all():
-                val = np.nan
+            if pathway_method == "noisy_or":
+                pw_mat = np.where(cnt > 0, 1.0 - acc, 0.0)
+            elif pathway_method == "mean":
+                pw_mat = np.where(cnt > 0, acc / np.maximum(cnt, 1), 0.0)
             else:
-                val = float(pw_mat[d_i, edges[:, 0], edges[:, 1]].sum())
-            pw_d_rows.append(
-                {
-                    "timepoint": tp,
-                    "group": grp,
-                    "donor": donor,
-                    "pathway_name": pw,
-                    "pathway_score": val,
-                }
-            )
+                pw_mat = acc
 
-    cl_d_rows = []
-    for d_i, (tp, grp, donor) in enumerate(donor_keys):
-        sh_cts = sorted(testable_cts_by_tp.get(tp, set()))
-        sh_idx = np.array([ct_to_i[c] for c in sh_cts], dtype=np.int64)
-        if len(sh_idx) >= 1 and d_pres[d_i, sh_idx].all():
-            tot_mat = cl_tot_mat[d_i][sh_idx][:, sh_idx]  # (n_sh, n_sh)
-            out_v = tot_mat.sum(axis=1)
-            in_v = tot_mat.sum(axis=0)
-            for k_c, ct in enumerate(sh_cts):
-                cl_d_rows.append(
+            cl_tot_mat += pw_mat
+
+            for d_i, (tp, grp, donor) in enumerate(donor_keys):
+                mask = pw_mask.get((tp, pw))
+                if mask is None:
+                    continue
+                val = float(pw_mat[d_i][mask].sum()) if pair_pres[d_i][mask].all() else np.nan
+                pw_d_rows.append(
                     {
                         "timepoint": tp,
                         "group": grp,
                         "donor": donor,
-                        "cluster": ct,
-                        "outgoing": float(out_v[k_c]),
-                        "incoming": float(in_v[k_c]),
-                        "total": float(out_v[k_c] + in_v[k_c]),
+                        "pathway_name": pw,
+                        "pathway_score": val,
                     }
                 )
 
-    pw_tot = pd.DataFrame(pw_d_rows)
+        cl_d_rows = []
+        for d_i, (tp, grp, donor) in enumerate(donor_keys):
+            ok = testable[tp]
+            if ok.any() and pair_pres[d_i][ok].all():
+                tot_mat = np.where(ok, cl_tot_mat[d_i], 0.0)
+                out_v = tot_mat.sum(axis=1)
+                in_v = tot_mat.sum(axis=0)
+                for k_c in np.flatnonzero(ok.any(axis=1) | ok.any(axis=0)):
+                    cl_d_rows.append(
+                        {
+                            "timepoint": tp,
+                            "group": grp,
+                            "donor": donor,
+                            "cluster": cell_types[k_c],
+                            "outgoing": float(out_v[k_c]),
+                            "incoming": float(in_v[k_c]),
+                            "total": float(out_v[k_c] + in_v[k_c]),
+                        }
+                    )
+        return pd.DataFrame(pw_d_rows), pd.DataFrame(cl_d_rows)
+
+    tables = {within: donor_tables(u) for within, u in schemes.items()}
+    pw_tot, cl_d = tables[False]
+    # Same rows, scored at equal cell numbers within each donor
+    pw_within, cl_within = tables.get(True, tables[False])
     if not pw_tot.empty:
         pw_stats_rows = []
         for (tp, pw), grp_df in pw_tot.groupby(["timepoint", "pathway_name"], observed=True):
+            if _n_paired(grp_df.dropna(subset=["pathway_score"]), control, treated) >= 3:
+                grp_df = pw_within.loc[grp_df.index]
             c_s = grp_df.loc[grp_df["group"] == control].set_index("donor")["pathway_score"].dropna()
             t_s = grp_df.loc[grp_df["group"] == treated].set_index("donor")["pathway_score"].dropna()
             sem_c = float(c_s.std(ddof=1) / np.sqrt(len(c_s))) if len(c_s) >= 2 else np.nan
@@ -522,6 +524,8 @@ def _compute_donor_stats_fast(
         # Time × Treatment interaction test per pathway across all timepoints
         inter_rows = []
         for pw, grp_df in pw_tot.groupby("pathway_name", observed=True):
+            if _repeated_donors(grp_df.dropna(subset=["pathway_score"])):
+                grp_df = pw_within.loc[grp_df.index]
             inter_rows.append(
                 {
                     "pathway_name": pw,
@@ -541,10 +545,11 @@ def _compute_donor_stats_fast(
                 )
             pathway_summary = pathway_summary.merge(inter_df, on="pathway_name", how="left")
 
-    cl_d = pd.DataFrame(cl_d_rows)
     if not cl_d.empty:
         cl_sem_rows = []
         for (tp, cl), grp_df in cl_d.groupby(["timepoint", "cluster"], observed=True):
+            if _n_paired(grp_df, control, treated) >= 3:
+                grp_df = cl_within.loc[grp_df.index]
             row: dict[str, object] = {"timepoint": tp, "cluster": cl}
             for grp_name, suffix in ((control, "control"), (treated, "treated")):
                 sub = grp_df.loc[grp_df["group"] == grp_name]
@@ -585,6 +590,11 @@ def compare_timecourse(
     complex_policy: str = "min",
     use_cofactors: bool = True,
     pathway_method: str = "cellchat_sum",
+    spatial_key: str | None = None,
+    spatial_range: str | float | tuple[float, float] = "auto",
+    sample_key: str | None = None,
+    min_cells_section: int = 20,
+    include_self: bool = False,
     n_draws: int = 20,
     seed: int = 1337,
 ) -> dict[str, pd.DataFrame | dict]:
@@ -619,8 +629,9 @@ def compare_timecourse(
         (e.g., ``D1, D2, D10``).
     donor_key
         Optional biological replicate / donor column in ``adata.obs``. When
-        provided, computes full-cell donor pathway scores on the shared pooled
-        reference (no downsampling across donors; missing cell types are ``NaN``),
+        provided, computes donor pathway scores on the shared pooled reference at
+        equal cell numbers (within each donor for paired and repeated-measures tests,
+        else across donors; missing cell types are ``NaN``),
         adding per-timepoint SEM, p-values, BH-FDR, and a two-way
         ``time × treatment`` interaction test (``interaction_pvalue``,
         ``interaction_fdr``) to ``pathway_summary``.
@@ -629,6 +640,9 @@ def compare_timecourse(
         ``donor_key``. Randomly splits each ``timepoint × group × cell_type`` into
         ``pseudo_replicates`` balanced pseudo-replicates (emitting a warning that
         p-values reflect within-sample variability, not biological replicates).
+    spatial_key, spatial_range, sample_key, min_cells_section, include_self
+        Score tissue sections separately and average them with equal weight, as in
+        :func:`compare_conditions`. All scores are then ``spatial_score``.
     """
     if edge_scope not in {"within_timepoint", "global_shared"}:
         raise ValueError(
@@ -643,6 +657,18 @@ def compare_timecourse(
         raise ValueError(f"Column {time_key!r} in adata.obs contains missing (NaN) values.")
     if adata.obs[group_key].isna().any():
         raise ValueError(f"Column {group_key!r} in adata.obs contains missing (NaN) values.")
+    check_spatial_args(adata, spatial_key, sample_key)
+    if spatial_key is not None and pseudo_replicates is not None:
+        raise ValueError("pseudo_replicates cannot split tissue sections; use donor_key.")
+    spatial = {}
+    if spatial_key is not None:
+        spatial = dict(
+            spatial_key=spatial_key,
+            spatial_range=spatial_range,
+            sample_key=sample_key,
+            min_cells_section=min_cells_section,
+            include_self=include_self,
+        )
     control, treated = str(control), str(treated)
     if control == treated:
         raise ValueError(f"control and treated must be distinct, both are {control!r}.")
@@ -711,6 +737,7 @@ def compare_timecourse(
         pathway_method=pathway_method,
         n_draws=n_draws,
         seed=seed,
+        **spatial,
     )
 
     lr_raw = multi["lr"]
@@ -736,21 +763,9 @@ def compare_timecourse(
         parts = df["condition"].str.split(sep, n=1, expand=True)
         return df.assign(timepoint=parts[0], group=parts[1])
 
-    def _composition_col(df: pd.DataFrame) -> np.ndarray:
-        comp = np.full(len(df), "shared", dtype=object)
-        for i, (tp, s, t) in enumerate(zip(df["timepoint"], df["source"], df["target"])):
-            in_c = (s in present_cts[(tp, control)]) and (t in present_cts[(tp, control)])
-            in_t = (s in present_cts[(tp, treated)]) and (t in present_cts[(tp, treated)])
-            if in_c and in_t:
-                comp[i] = "shared"
-            elif in_c:
-                comp[i] = "control_only"
-            elif in_t:
-                comp[i] = "treated_only"
-            else:
-                comp[i] = "absent"
-        return comp
+    composition = {"both": "shared", "left_only": "control_only", "right_only": "treated_only"}
 
+    score = lr_score(lr_raw)
     lr_s = _split_cond(lr_raw)
     pw_s = _split_cond(pw_raw)
     sum_s = _split_cond(sum_raw).drop(columns=["condition"])
@@ -766,20 +781,20 @@ def compare_timecourse(
         "ligand",
         "receptor",
     ]
-    lr_ctrl = lr_s.loc[lr_s["group"] == control, [*lr_keys, "natmi_spec", "detection"]].rename(
-        columns={"natmi_spec": "score_control", "detection": "detection_control"}
+    lr_ctrl = lr_s.loc[lr_s["group"] == control, [*lr_keys, score, "detection"]].rename(
+        columns={score: "score_control", "detection": "detection_control"}
     )
-    lr_trt = lr_s.loc[lr_s["group"] == treated, [*lr_keys, "natmi_spec", "detection"]].rename(
-        columns={"natmi_spec": "score_treated", "detection": "detection_treated"}
+    lr_trt = lr_s.loc[lr_s["group"] == treated, [*lr_keys, score, "detection"]].rename(
+        columns={score: "score_treated", "detection": "detection_treated"}
     )
-    lr_df = lr_ctrl.merge(lr_trt, on=lr_keys, how="outer")
+    lr_df = lr_ctrl.merge(lr_trt, on=lr_keys, how="outer", indicator="composition")
     for col in ("score_control", "score_treated", "detection_control", "detection_treated"):
         lr_df[col] = lr_df[col].fillna(0.0)
     lr_df["delta_score"] = lr_df["score_treated"] - lr_df["score_control"]
     lr_df["log2fc_score"] = np.log2(
         (lr_df["score_treated"] + _LOG2FC_EPS) / (lr_df["score_control"] + _LOG2FC_EPS)
     )
-    lr_df["composition"] = _composition_col(lr_df)
+    lr_df["composition"] = lr_df.pop("composition").astype(object).map(composition)
 
     # Paired Treated vs Control pathway edge table per timepoint
     pw_keys = ["timepoint", "source", "target", "pathway_name"]
@@ -789,25 +804,20 @@ def compare_timecourse(
     pw_trt = pw_s.loc[pw_s["group"] == treated, [*pw_keys, "pathway_score"]].rename(
         columns={"pathway_score": "score_treated"}
     )
-    pw_df = pw_ctrl.merge(pw_trt, on=pw_keys, how="outer")
+    pw_df = pw_ctrl.merge(pw_trt, on=pw_keys, how="outer", indicator="composition")
     pw_df["score_control"] = pw_df["score_control"].fillna(0.0)
     pw_df["score_treated"] = pw_df["score_treated"].fillna(0.0)
     pw_df["delta_score"] = pw_df["score_treated"] - pw_df["score_control"]
     pw_df["log2fc_score"] = np.log2(
         (pw_df["score_treated"] + _LOG2FC_EPS) / (pw_df["score_control"] + _LOG2FC_EPS)
     )
-    pw_df["composition"] = _composition_col(pw_df)
+    pw_df["composition"] = pw_df.pop("composition").astype(object).map(composition)
 
     # Summarize strictly over shared cell-type pairs (within-timepoint or global_shared)
+    pw_shared = pw_df.loc[pw_df["composition"] == "shared"]
     if edge_scope == "global_shared":
-        g_cts = shared_cts_by_tp[tp_list[0]]
-        pw_shared = pw_df.loc[
-            (pw_df["composition"] == "shared")
-            & pw_df["source"].isin(g_cts)
-            & pw_df["target"].isin(g_cts)
-        ]
-    else:
-        pw_shared = pw_df.loc[pw_df["composition"] == "shared"]
+        n_tp = pw_shared.groupby(["source", "target"], observed=True)["timepoint"].transform("nunique")
+        pw_shared = pw_shared.loc[n_tp == len(tp_list)]
 
     pw_sum = (
         pw_shared.groupby(["timepoint", "pathway_name"], observed=True)
@@ -927,6 +937,7 @@ def compare_timecourse(
             groupby=groupby,
             time_key=time_key,
             group_key=group_key,
+            donor_key=donor_key,
             donor_labels=d_labels,
             donor_valid=d_valid,
             timepoints=tp_list,
@@ -944,9 +955,13 @@ def compare_timecourse(
             species=species,
             annotation=annotation,
             use_cofactors=use_cofactors,
+            min_cells=min_cells,
             min_cells_donor=min_c_d,
             min_expr_cells=min_expr_cells,
             pathway_method=pathway_method,
+            n_draws=n_draws,
+            seed=seed,
+            spatial=spatial,
             edge_scope=edge_scope,
         )
         has_donors = "sem_control" in pw_sum.columns

@@ -31,17 +31,24 @@ can saturate; use `pathway_method="cellchat_sum"` (or `"sum"`) in that setting.
 
 ## How do I analyze multi-section spatial data?
 
-Pass `sample_key="<section_column>"` to `stc.tl.communicate` and
-`stc.tl.spatial_local_scores`. Neighbor graphs and random-mixing baselines are
-then computed within each section so overlapping coordinates from different
-sections are never treated as neighbors. Note that for very rare cell types
-($< 15$ cells), self-proximity weights under random mixing are mildly attenuated
-below $0.5$ due to sparse local neighborhoods and the nonlinear $E/(1+E)$ transform.
+Pass `sample_key="<section_column>"` alongside `spatial_key` to
+`stc.tl.communicate`, `stc.tl.spatial_local_scores`,
+`stc.tl.compare_conditions`, `stc.tl.compare_multi_conditions`, or
+`stc.tl.compare_timecourse` (omitting `sample_key` on spatial data treats all
+cells as one section and emits a warning; `sample_key` is required when
+comparing spatial conditions). Neighbors are counted per possible cell pair
+within each section and compared against a single fixed reference composition,
+so proximity weights do not depend on capture rate or on the gain/loss of third
+cell types. Each section with at least `min_cells_section` (default `20`) cells
+of both types receives equal weight.
 
 ## When should I pass `donor_key` or `downstream` to `compare_conditions`?
 
 Pass `donor_key` whenever you have biological replicates ($\ge 3$ paired donors
-or $\ge 2$ donors per group) to obtain donor-level pseudobulk p-values and BH
-FDR. Pass `downstream="progeny"` or `"cytosig"` (requires
-`sctruechat[downstream]`) when you also want to check whether receiver cell
-types show matching transcriptional pathway responses between conditions.
+or $\ge 2$ donors per group) to obtain equal-cell-count donor-level pseudobulk
+p-values and BH FDR (equalizing cell numbers within each donor for paired tests
+and across donors for unpaired tests prevents sparse-gene small-sample bias).
+Pass `downstream="nichenet"` (bundled offline human/mouse ligand-target prior),
+`"progeny"`, or `"cytosig"` (requires `sctruechat[downstream]`) when you also
+want to check whether receiver cell types show matching transcriptional
+responses between conditions.

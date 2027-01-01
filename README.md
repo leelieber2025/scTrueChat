@@ -12,18 +12,22 @@ Pure-Python cell-cell communication (CCC) analysis for single-cell and spatial
 transcriptomics.
 
 - **Ligand-receptor scoring (`stc.tl.communicate`)**: square-root-stabilized,
-  soft-complex NATMI specificity at `expr_prop=0.0` with CellChatDB v2
-  cofactors.
+  soft-complex NATMI specificity at `expr_prop=0.0` using LIANA consensus +
+  CellChatDB v2 cofactors by default (with automatic offline fallback to
+  bundled `sctruechat_human` / `sctruechat_mouse`).
 - **Pathways, roles, and patterns**: `noisy_or` / `sum` pathway pooling,
   network centrality roles, and NMF signaling patterns.
 - **Differential, multi-condition, and timecourse analysis**: pooled-reference
-  scoring at equal cell counts, donor-level pseudobulk FDR, two-way
-  `time × treatment` interaction tests (`stc.tl.compare_timecourse`), and
-  optional receiver downstream target validation (`downstream="nichenet"`,
-  `"progeny"`, or `"cytosig"` via `decoupler`).
-- **Spatial and two-hop cascades**: 2D/3D `cKDTree` proximity weighting,
-  local hotspots, two-hop paracrine cascades, CellChat-style plots (`stc.pl`),
-  and editable Arial PDF/SVG export (`stc.pl.save_fig`).
+  scoring at equal cell counts (unaffected by missing cell types), equal-cell
+  donor-level pseudobulk FDR, two-way `time × treatment` interaction tests
+  (`stc.tl.compare_timecourse`), multi-section spatial comparisons
+  (`spatial_key`, `sample_key`, `min_cells_section`), and optional receiver
+  downstream target validation (`downstream="nichenet"`, `"progeny"`, or
+  `"cytosig"` via `decoupler`).
+- **Spatial and two-hop cascades**: 2D/3D `cKDTree` proximity weighting
+  invariant to capture rate and third cell types, local hotspots, two-hop
+  paracrine cascades, CellChat-style plots (`stc.pl`), and editable Arial
+  PDF/SVG export (`stc.pl.save_fig`).
 
 Full documentation: **[sctruechat.readthedocs.io](https://sctruechat.readthedocs.io/en/latest/)**.
 
@@ -43,11 +47,11 @@ pip install sctruechat
 ```python
 import sctruechat as stc
 
-# Single condition (+ optional spatial_key="spatial", sample_key="section")
-lr = stc.tl.communicate(adata, groupby="cell_type", resource="sctruechat_human")
+# Single condition (uses LIANA consensus + cofactors by default; pass species="mouse" for mouse)
+lr = stc.tl.communicate(adata, groupby="cell_type")
 stc.pl.circle_plot(adata, pathway="TNF")
 
-# Two conditions (+ optional donor_key="donor", downstream="progeny")
+# Two conditions (+ optional donor_key, spatial_key + sample_key, downstream="nichenet")
 diff = stc.tl.compare_conditions(
     adata, groupby="cell_type", condition_key="condition",
     condition_a="control", condition_b="treated",

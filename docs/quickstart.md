@@ -9,7 +9,9 @@ expression in `adata.X` (override with `input="counts"` or `input="lognorm"`).
 ```python
 import sctruechat as stc
 
-lr = stc.tl.communicate(adata, groupby="cell_type", resource="sctruechat_human")
+# Default resource=None loads LIANA consensus + CellChatDB v2 cofactors
+# (falls back to bundled "sctruechat_human"; pass species="mouse" for mouse)
+lr = stc.tl.communicate(adata, groupby="cell_type")
 pw = adata.uns["sctruechat"]["pathway_res"]
 roles = adata.uns["sctruechat"]["signaling_roles"]
 
@@ -52,7 +54,8 @@ stc.pl.cascade_sankey(cascades, top_n=15)
 ## Spatial data
 
 Pass 2D or 3D coordinates via `spatial_key`, and pass `sample_key` when the
-`AnnData` object contains multiple tissue sections:
+`AnnData` object contains multiple tissue sections (each section with at least
+`min_cells_section=20` cells of both types receives equal weight):
 
 ```python
 stc.tl.communicate(adata, groupby="cell_type", spatial_key="spatial", sample_key="section")
@@ -60,6 +63,18 @@ stc.pl.spatial_cells(adata, "cell_type")
 stc.pl.spatial_network(adata, pathway="CXCL")
 stc.pl.spatial_feature(adata, ["CXCL12", "CXCR4"])
 stc.pl.spatial_signal(adata, "CXCL12_CXCR4", groupby="cell_type")
+
+# Multi-section spatial comparison across conditions (also in compare_multi_conditions / compare_timecourse)
+diff_sp = stc.tl.compare_conditions(
+    adata,
+    groupby="cell_type",
+    condition_key="condition",
+    condition_a="control",
+    condition_b="treated",
+    spatial_key="spatial",
+    sample_key="section",
+    donor_key="donor",
+)
 ```
 
 ## Multi-timepoint (Treated vs. Control) & vector export

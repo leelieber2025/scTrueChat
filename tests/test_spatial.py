@@ -24,7 +24,7 @@ def test_repeated_sections_preserve_spatial_scores_across_rank_scopes(receptor):
     resource = pd.DataFrame({"ligand": ["L"], "receptor": [receptor], "pathway_name": ["P"]})
     kwargs = dict(
         groupby="ct", resource=resource, input="lognorm", use_cofactors=False,
-        spatial_key="spatial", spatial_range=100.0, key_added=None,
+        spatial_key="spatial", spatial_range=100.0, min_cells_section=10, key_added=None,
     )
     expected = stc.tl.communicate(section, **kwargs).set_index(["source", "target"]).sort_index()
     for scope in ("interaction", "global"):
@@ -228,6 +228,7 @@ def test_per_section_auto_radius_and_rigid_invariance():
         resource=res,
         spatial_key="spatial",
         sample_key="section",
+        min_cells_section=10,
         pathway_method=None,
         input="lognorm",
     )

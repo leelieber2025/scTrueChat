@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import numbers
+import warnings
+
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -9,6 +12,36 @@ from scipy.spatial import cKDTree
 from ..db import load_cofactors, load_resource
 from ..db._resource import _infer_species, resolve_resource_name
 from ._expression import aggregate_complex, cofactor_factor, resolve_expression_matrix
+
+
+def is_contact(annotation: str) -> bool:
+    """Whether an interaction needs touching cells (contact range) or can diffuse."""
+    return str(annotation) in {"Cell-Cell Contact", "ECM-Receptor"}
+
+
+def warn_single_section() -> None:
+    """Overlapping sections analyzed as one create false neighbors and a wrong auto range."""
+    warnings.warn(
+        "No sample_key: all cells are treated as one tissue section. If the data hold several "
+        "sections, pass sample_key, otherwise cells of different sections count as neighbors.",
+        UserWarning,
+        stacklevel=3,
+    )
+
+
+def section_ranges(
+    coords: np.ndarray, spatial_range: str | float | tuple[float, float]
+) -> tuple[float, float]:
+    """``(contact_range, secreted_range)`` of one section for any ``spatial_range`` setting."""
+    if isinstance(spatial_range, str) and spatial_range == "auto":
+        return auto_spatial_ranges(coords) if len(coords) >= 2 else (1.8, 6.0)
+    if isinstance(spatial_range, numbers.Real):
+        return float(spatial_range), float(spatial_range)
+    if isinstance(spatial_range, (tuple, list)) and len(spatial_range) == 2:
+        return float(spatial_range[0]), float(spatial_range[1])
+    raise ValueError(
+        "spatial_range must be 'auto', a positive float, or a (contact, secreted) tuple."
+    )
 
 
 def sample_labels(adata: ad.AnnData, sample_key: str | None) -> np.ndarray:
@@ -107,6 +140,15 @@ def build_spatial_kernel(
     return K
 
 
+def mean_composition(
+    labels: np.ndarray, cell_types: list[str], samples: np.ndarray
+) -> np.ndarray:
+    """Cell-type fractions averaged over sections with equal weight, ``(n_ct,)``."""
+    keep = np.isin(labels, cell_types)
+    table = pd.crosstab(samples[keep], labels[keep], normalize="index")
+    return table.reindex(columns=cell_types, fill_value=0.0).mean(axis=0).to_numpy()
+
+
 def spatial_proximity_matrix(
     coords: np.ndarray,
     labels: np.ndarray,
@@ -115,63 +157,51 @@ def spatial_proximity_matrix(
     *,
     samples: np.ndarray | None = None,
     include_self: bool = False,
+    composition: np.ndarray | None = None,
 ) -> np.ndarray:
     """Compute an abundance-invariant ``(n_ct x n_ct)`` spatial proximity weight matrix in ``[0, 1]``.
 
-    For each source cell ``i`` in cell type ``s``, computes the kernel-weighted
-    neighborhood composition ``P(t | s, d <= radius)``, divides by the baseline
-    tissue fraction ``pi_t = n_t / N`` (within the section of each cell) to obtain the spatial contact enrichment
-    ratio ``E_{s,t}``, and maps smoothly to ``[0, 1]`` via ``E / (1 + E)``:
+    The neighbor density ``rho[s, t]`` is the kernel weight between cells of types ``s`` and
+    ``t`` per possible pair of such cells in the same section. Its expectation does not depend
+    on how many cells of any type were captured. It is compared with the density expected
+    around ``s`` for a tissue of fixed ``composition``, ``E = rho[s, t] / sum_u(pi[u] * rho[s, u])``,
+    and mapped to ``[0, 1]`` by ``E / (1 + E)``:
 
     - ``0.0`` when cell types ``s`` and ``t`` have zero neighbors within ``radius``
     - ``~0.5`` under random spatial mixing (invariant to cell-type abundance)
     - ``(0.5, 1.0)`` when ``s`` and ``t`` are spatially co-localized.
+
+    ``composition`` holds the reference fractions ``pi`` (default: the fractions of these
+    cells). Sections are comparable when they share one composition, because the gain or loss of
+    a third cell type then does not move the baseline.
     """
     n_ct = len(cell_types)
-    ct_to_idx = {ct: i for i, ct in enumerate(cell_types)}
-    valid_mask = np.isin(labels, cell_types)
-    pts_v = np.asarray(coords, dtype=np.float64)[valid_mask]
-    codes = np.array([ct_to_idx[c] for c in labels[valid_mask]], dtype=np.int64)
+    valid = np.isin(labels, cell_types)
+    codes = pd.Categorical(labels[valid], categories=cell_types).codes.astype(np.int64)
     n_v = len(codes)
-    samples = np.zeros(n_v, dtype=np.int64) if samples is None else samples[valid_mask]
-
     if n_v < 2:
         return np.zeros((n_ct, n_ct), dtype=np.float64)
+    samples = np.zeros(n_v, dtype=np.int64) if samples is None else samples[valid]
+    pts = np.asarray(coords, dtype=np.float64)[valid]
+    if composition is None:
+        composition = np.bincount(codes, minlength=n_ct) / n_v
 
-    K = build_spatial_kernel(pts_v, radius=radius, samples=samples, include_self=include_self)
+    K = build_spatial_kernel(pts, radius=radius, samples=samples, include_self=include_self)
+    M = sp.csr_matrix((np.ones(n_v), (np.arange(n_v), codes)), shape=(n_v, n_ct))
+    observed = (M.T @ (K @ M)).toarray()
+    counts = pd.crosstab(samples, codes).reindex(columns=range(n_ct), fill_value=0)
+    counts = counts.to_numpy(dtype=np.float64)
+    pairs = counts.T @ counts
+    if not include_self:
+        pairs -= np.diag(counts.sum(axis=0))
 
-    # Row-normalize K so each cell with >=1 neighbor contributes total weight 1
-    row_sum = np.asarray(K.sum(axis=1)).ravel()
-    inv_row = np.where(row_sum > 0, 1.0 / np.maximum(row_sum, 1e-12), 0.0)
-    K_norm = sp.diags(inv_row) @ K
-
-    # One-hot cell-type membership matrix M (n_v x n_ct)
-    M = sp.csr_matrix(
-        (np.ones(n_v, dtype=np.float64), (np.arange(n_v), codes)),
-        shape=(n_v, n_ct),
-    )
-    # cell_type_contact[s, t] = mean over cells i in s of P(t | i, d <= radius)
-    ct_counts = np.bincount(codes, minlength=n_ct).astype(np.float64)
-    raw_sum = (M.T @ (K_norm @ M)).toarray()
-    cond_prob = raw_sum / np.maximum(ct_counts[:, None], 1.0)
-
-    # Expected under random mixing within each section, averaged over the cells of type s.
-    # Without self-loops, a cell of type s picks among the remaining (N_sec - 1) cells,
-    # of which (n_s - 1) share its own type.
-    per_section = pd.crosstab(samples, codes).reindex(columns=range(n_ct), fill_value=0).to_numpy(dtype=np.float64)
-    sec_totals = per_section.sum(axis=1, keepdims=True)
-    if include_self:
-        fractions = per_section / np.maximum(sec_totals, 1.0)
-        expected = per_section.T @ fractions / np.maximum(ct_counts[:, None], 1.0)
-    else:
-        denom = np.maximum(sec_totals - 1.0, 1.0)
-        fractions = per_section / denom
-        expected = per_section.T @ fractions / np.maximum(ct_counts[:, None], 1.0)
-        # Diagonal adjustment: replace n_s / (N - 1) with (n_s - 1) / (N - 1)
-        diag_num = (per_section * np.maximum(per_section - 1.0, 0.0) / denom).sum(axis=0)
-        np.fill_diagonal(expected, diag_num / np.maximum(ct_counts, 1.0))
-    enrichment = np.where(expected > 0, cond_prob / np.maximum(expected, 1e-12), 0.0)
-    return enrichment / (1.0 + enrichment)
+    density = np.divide(observed, pairs, out=np.zeros_like(observed), where=pairs > 0)
+    # Types without any pair in these cells cannot enter the baseline
+    pi = composition * (pairs > 0)
+    pi = np.divide(pi, pi.sum(axis=1, keepdims=True), out=np.zeros_like(pi), where=pi.any(axis=1, keepdims=True))
+    expected = (pi * density).sum(axis=1, keepdims=True)
+    total = density + expected
+    return np.divide(density, total, out=np.zeros_like(density), where=total > 0)
 
 
 def spatial_local_scores(
@@ -204,6 +234,9 @@ def spatial_local_scores(
     """
     if spatial_key not in adata.obsm:
         raise KeyError(f"Key {spatial_key!r} not found in adata.obsm.")
+
+    if sample_key is None:
+        warn_single_section()
 
     eff_resource = resolve_resource_name(resource, species)
     res_df = load_resource(eff_resource)
@@ -240,14 +273,13 @@ def spatial_local_scores(
     samples = sample_labels(adata, sample_key)
     eff_radius: float | dict[int, float]
     if radius is None:
-        ann = str(row["annotation"])
-        is_contact = ann in {"Cell-Cell Contact", "ECM-Receptor"}
+        contact = is_contact(row["annotation"])
         if sample_key is not None and len(np.unique(samples)) > 1:
             per_sec = auto_spatial_ranges_per_section(coords, samples)
-            eff_radius = {k: v[0] if is_contact else v[1] for k, v in per_sec.items()}
+            eff_radius = {k: v[0] if contact else v[1] for k, v in per_sec.items()}
         else:
             c_r, s_r = auto_spatial_ranges(coords, samples)
-            eff_radius = c_r if is_contact else s_r
+            eff_radius = c_r if contact else s_r
     else:
         eff_radius = float(radius)
 

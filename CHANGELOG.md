@@ -2,6 +2,19 @@
 
 All notable changes to **scTrueChat** are documented in this file.
 
+## [0.3.0] - 2027-01-01
+
+### Added
+- **Tissue sections in comparisons**: `compare_conditions`, `compare_multi_conditions` and `compare_timecourse` take `spatial_key`, `sample_key`, `spatial_range`, `min_cells_section` and `include_self`. Every section is scored separately on the shared reference, weighted by proximity within the section, and averaged with equal weight, per donor for donor tests. Adds `spatial_weight`, `spatial_score`, section counts and `delta_spatial`; pathways and donor tests then use `spatial_score`.
+- `min_cells_section` (default `20`) in `communicate`: a section counts for a cell-type pair only if it holds enough cells of both types. Previously `min_cells` (`5`) was used.
+- Warning when spatial data are scored without `sample_key`.
+
+### Fixed
+- **Donor tests are no longer confounded by cells per donor**: donors are scored at equal cell numbers per cell type in `compare_conditions` and `compare_timecourse`, within each donor for paired and repeated-measures tests and across all donors otherwise. Square-root scores of sparse genes are biased towards 0 in small samples, so conditions with fewer cells per donor produced false positives.
+- **Missing cell types no longer shift the shared reference**: a cell type absent from a condition is left out of the reference mean for that condition instead of entering as zero expression, which inflated the scores of the conditions that have it.
+- **Proximity weights no longer depend on capture rate or on third cell types**: neighbors are counted per possible cell pair, and the random-mixing baseline uses one reference composition for all sections. Previously, cells without any neighbor pulled the weights of sparsely sampled tissue towards 0, and the gain or loss of another cell type changed the baseline. Spatial scores differ from 0.2.3.
+- With `pseudo_replicates`, the `compare_timecourse` tests use the same reference as the scores.
+
 ## [0.2.3] - 2026-12-31
 
 ### Changed
