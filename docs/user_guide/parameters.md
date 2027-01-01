@@ -14,7 +14,8 @@
 - `bg_mode`: column background estimator: `"auto"` (default: full-transcriptome SD-scaled CDF when `n_vars >= 500`, else Pearson standardized residuals), `"full"`, or `"pearson"`.
 - `rank_scope`: scope for `ortho_score` percentile ranks: `"interaction"` (default) or `"global"`.
 - `spatial_key`: optional key in `adata.obsm` (e.g. `"spatial"`) to enable spatial proximity weighting.
-- `spatial_range`: `"auto"` (default: `1.8 * d_nn` for contact, `6.0 * d_nn` for secreted), a float radius, or `(contact_r, secreted_r)`.
+- `spatial_range`: `"auto"` (default: per-section `1.8 * d_nn` for contact and `6.0 * d_nn` for secreted when `sample_key` is set), a float radius, or `(contact_r, secreted_r)`.
+- `spatial_aggregation`: `"per_sample"` (default when `sample_key` is provided: scores each section independently to prevent cross-section expression leakage) or `"pooled"`.
 - `include_self`: if `True`, include within-spot self-weight (recommended for multicellular Visium spots; default `False`).
 - `n_perms`: number of cell-label permutations for empirical p-values + BH FDR (default `0`, disabled).
 - `pathway_method`: integrated pathway aggregation method (`"noisy_or"` default, `"cellchat_sum"`, `"max"`, `"mean"`, or `None`).
@@ -27,8 +28,10 @@
 
 ## `stc.tl.compare_conditions`
 
-- `donor_key`: optional donor column for pseudobulk tests (`ttest_rel` when $\ge 3$ paired donors, else Welch `ttest_ind`) + BH FDR.
-- `pseudo_replicates`: optional integer (e.g. `3`) for pooled or single-sample cohorts without `donor_key`; randomly partitions each condition × cell type into `pseudo_replicates` balanced splits for within-sample pseudobulk testing (with a warning).
+- `donor_key`: optional donor column for per-edge pseudobulk tests (`ttest_rel` when $\ge 3$ paired donors, else Welch `ttest_ind`) + BH FDR.
+- `paired`: `"auto"` (default), `True`, or `False` for donor pairing (also forwarded to `downstream`).
+- `test_metric`: `"natmi_spec"` (default: tests pooled-reference donor `natmi_spec` and aggregates pathways with `pathway_method`) or `"lr_mean"`.
+- `pseudo_replicates`: optional integer (e.g. `3`) for pooled or single-sample cohorts without `donor_key`; randomly partitions each condition × cell type into arm-prefixed unpaired splits for within-sample pseudobulk testing (with a warning).
 - `downstream`: optional receiver-side differential signaling activity via `decoupler` (`"nichenet"` for bundled 481-human / 614-mouse ligand-level NicheNet targets, `"progeny"`, `"cytosig"`, or a custom `source`/`target`/`weight` DataFrame). Adds `downstream_score`, `downstream_pvalue`, `downstream_fdr`, and `evidence_tier` (`"supported"` requires donor-level downstream testing; capped at `"suggestive"` without biological replicates).
 - `downstream_tmin`: minimum target genes per pathway for `decoupler` (default `5`).
 - `expr_prop`: minimum fraction of expressing cells, to be met in at least one condition (default `0.0`).
@@ -43,7 +46,8 @@
 
 - `time_key`, `group_key`, `control`, `treated`: factorial timecourse columns and arm labels.
 - `timepoints`: ordered timepoint labels (defaults to Categorical order or natural sort such as `D1, D2, D10`).
-- `donor_key` / `pseudo_replicates`: computes full-cell replicate pathway scores on the shared pooled reference (missing cell types are `NaN`), per-timepoint SEM/p-value/BH-FDR, and a two-way `time × treatment` interaction test (`interaction_pvalue`, `interaction_fdr`).
+- `donor_key` / `pseudo_replicates`: computes full-cell replicate pathway scores on the shared pooled reference (missing cell types are `NaN`), per-timepoint SEM/p-value/BH-FDR, and a two-way `time × treatment` interaction F-test (`interaction_pvalue`, `interaction_fdr`, with donor fixed effects for repeated-measures cohorts).
+- `edge_scope`: `"within_timepoint"` (default: shared cell types at each timepoint) or `"global_shared"` (cell types shared across all timepoints and both arms).
 
 ## Spatial data
 
