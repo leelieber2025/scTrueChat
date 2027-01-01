@@ -2,6 +2,11 @@
 
 All notable changes to **scTrueChat** are documented in this file.
 
+## [0.3.1] - 2027-01-01
+
+### Changed
+- Added `liana>=1.4` to core dependencies in `pyproject.toml` so `pip install sctruechat` includes the default LIANA consensus + CellChatDB v2 cofactor resource out of the box without falling back to the bundled resource.
+
 ## [0.3.0] - 2027-01-01
 
 ### Added
